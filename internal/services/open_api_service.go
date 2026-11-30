@@ -485,6 +485,13 @@ func (s *OpenAPIService) CreateOrder(p *models.APIPrincipal, ip string, in OpenO
 	}
 
 	actor := apiActor(p, ip)
+	// "Đơn vị gửi" by the rule — an API order has no outside label, so the
+	// no-label default (THE). A seller's system never states the forwarder.
+	rules, err := loadChannelRules(s.repo)
+	if err != nil {
+		return nil, err
+	}
+	channelID, _ := rules.resolve(nil, "")
 	var order models.Order
 	var items []models.OrderItem
 	err = s.repo.DB.Transaction(func(tx *gorm.DB) error {
@@ -516,6 +523,7 @@ func (s *OpenAPIService) CreateOrder(p *models.APIPrincipal, ip string, in OpenO
 			CancellationStatus: models.CancellationNone,
 			TrackingStatus:     models.TrackingNone,
 			OrderDate:          orderDate, DailySeq: seq,
+			ShippingChannelID: channelID,
 		}
 		if err := txRepo.Order.Create(&order); err != nil {
 			return err

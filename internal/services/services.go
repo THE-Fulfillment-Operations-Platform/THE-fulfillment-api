@@ -84,6 +84,9 @@ type Services struct {
 	// Chat là chat nội bộ (nhắn tin 1-1). Dựng riêng ở main (cần hub WebSocket),
 	// nil trong test không đụng tới chat.
 	Chat *ChatService
+
+	// ShippingChannel quản lý danh mục "Đơn vị gửi" (Cài đặt).
+	ShippingChannel *ShippingChannelService
 }
 
 // TrackingOptions configures the 24hTrack shipment-tracking integration. A nil
@@ -132,5 +135,7 @@ func New(repo *repositories.Repositories, jwt *auth.Manager, carrier shipping.Ca
 		TrackingSync: trackingSync,
 		Thumb:        thumb,
 		Carrier:      theSvc,
+
+		ShippingChannel: &ShippingChannelService{repo: repo, audit: audit},
 	}
 }

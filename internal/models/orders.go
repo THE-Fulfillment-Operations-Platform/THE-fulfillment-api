@@ -129,8 +129,27 @@ type Order struct {
 	// opens names the transport partner.
 	// ExternalLabelURL: link to a shipping label bought outside FFM (e.g. a PDF at
 	// the seller's own carrier). The warehouse prints it from the ship-queue
-	// screen; nothing else reads it. Set by the Excel import ("Link label").
-	ExternalLabelURL  string         `json:"external_label_url" gorm:"size:500"`
+	// screen. Set by the Excel import ("Link label"); its host also decides the
+	// order's derived ShippingChannelID.
+	ExternalLabelURL string `json:"external_label_url" gorm:"size:500"`
+
+	// ShippingChannelID is the "Đơn vị gửi" the order leaves the workshop with
+	// (THE, GKE…) — internal data, never in a seller-facing response. NULL = not
+	// known: an outside label whose host matches no channel ("Chưa rõ đơn vị
+	// gửi"); the scan screen refuses to print it until someone picks one.
+	// ShippingChannelExplicit says the value was STATED (import column "Dịch vụ
+	// gửi", a pick on the scan screen / order page) rather than derived from the
+	// label link by models.ResolveShippingChannel: a derived value follows the
+	// link when it changes or is cleared, a stated one is never overwritten.
+	ShippingChannelID       *uint `json:"shipping_channel_id" gorm:"index"`
+	ShippingChannelExplicit bool  `json:"shipping_channel_explicit" gorm:"not null;default:false"`
+	// ShippingChannel exists only so AutoMigrate creates the foreign key
+	// (fk_orders_shipping_channel) and, with it, the table. NEVER preload it:
+	// GORM's Save copies a loaded association's id back over ShippingChannelID,
+	// so a stale preload would undo a channel change. Screens get the name and
+	// colour from GET /api/shipping-channels or a ChannelView.
+	ShippingChannel *ShippingChannel `json:"-" gorm:"foreignKey:ShippingChannelID"`
+
 	TrackingNumber    string         `json:"tracking_number" gorm:"size:120;index"`
 	TrackingStatus    TrackingStatus `json:"tracking_status" gorm:"size:20;not null;default:'NONE'"`
 	TrackingURL       string         `json:"tracking_url" gorm:"size:500"`

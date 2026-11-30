@@ -75,6 +75,9 @@ type Repositories struct {
 	Warranty     *WarrantyRepository
 	// Chat là chat nội bộ (bảng chat_*).
 	Chat *ChatRepository
+
+	// ShippingChannel là danh mục "Đơn vị gửi" (THE, GKE…).
+	ShippingChannel *ShippingChannelRepository
 }
 
 // New builds the repository bundle from a GORM handle.
@@ -105,5 +108,7 @@ func New(db *gorm.DB) *Repositories {
 		Basket:       &BasketRepository{db: db},
 		Warranty:     &WarrantyRepository{db: db},
 		Chat:         &ChatRepository{db: db},
+
+		ShippingChannel: &ShippingChannelRepository{db: db},
 	}
 }

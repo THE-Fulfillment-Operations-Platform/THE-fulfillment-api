@@ -513,6 +513,9 @@ type DirectOrderInput struct {
 	ShippingPhone    string            `json:"shipping_phone"`
 	Note             string            `json:"note"`
 	Items            []DirectItemInput `json:"items" binding:"required,min=1"`
+	// ShippingChannelID states the order's "Đơn vị gửi" (optional; nil = the
+	// rule decides, i.e. the no-label default THE).
+	ShippingChannelID *uint `json:"shipping_channel_id"`
 }
 
 func (s *OrderService) CreateOrderDirect(actor Actor, in DirectOrderInput) (*models.Order, error) {
@@ -527,9 +530,17 @@ func (s *OrderService) CreateOrderDirect(actor Actor, in DirectOrderInput) (*mod
 	}
 	// StoreOrderID is a repeatable reference label, not a unique key — so no
 	// duplicate check here. Every order gets its own system-generated InternalCode.
+	rules, err := loadChannelRules(s.repo)
+	if err != nil {
+		return nil, err
+	}
+	if in.ShippingChannelID != nil && rules.activeByID(*in.ShippingChannelID) == nil {
+		return nil, apperr.Unprocessable("Đơn vị gửi không có hoặc đang ngừng dùng")
+	}
+	channelID, channelExplicit := rules.resolve(in.ShippingChannelID, "")
 
 	var order *models.Order
-	err := s.repo.DB.Transaction(func(tx *gorm.DB) error {
+	err = s.repo.DB.Transaction(func(tx *gorm.DB) error {
 		txRepo := repositories.New(tx)
 		now := time.Now()
 		orderDate := AppDateString(now)
@@ -547,7 +558,8 @@ func (s *OrderService) CreateOrderDirect(actor Actor, in DirectOrderInput) (*mod
 			OrderDate: orderDate, DailySeq: seq, TrackingStatus: models.TrackingNone,
 			// New orders enter operational review before production.
 			ReviewStatus: models.ReviewPending, CancellationStatus: models.CancellationNone,
-			CreatedByID: actor.IDPtr(),
+			CreatedByID:       actor.IDPtr(),
+			ShippingChannelID: channelID, ShippingChannelExplicit: channelExplicit,
 		}
 		if err := txRepo.Order.Create(order); err != nil {
 			return err

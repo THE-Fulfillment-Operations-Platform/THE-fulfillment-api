@@ -237,6 +237,18 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 		skus.POST("/shipping/import/commit", masterManage, h.CommitSKUShippingImport)
 	}
 
+	// "Đơn vị gửi" (THE, GKE…): read by every internal screen that filters or
+	// shows an order's forwarder; edited in Cài đặt with Master Data's "manage".
+	// Deleting only ever removes a channel no order uses (the service checks), so
+	// it needs no role on top.
+	channels := authd.Group("/shipping-channels")
+	{
+		channels.GET("", internalRead, h.ListShippingChannels)
+		channels.POST("", masterManage, h.CreateShippingChannel)
+		channels.PUT("/:id", masterManage, h.UpdateShippingChannel)
+		channels.DELETE("/:id", masterManage, h.DeleteShippingChannel)
+	}
+
 	// Orders. The order list/detail feed several screens (orders, CS lookup,
 	// journeys, the ship queue, the dashboard) — any of them may read.
 	orderRead := perm(view(models.FeatOrders), view(models.FeatCS), view(models.FeatJourneys),
@@ -278,6 +290,10 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 		// "Quét in label": scan an order / product tem, get the order + label state.
 		// Read-only (prints through GET /:id/label/external), so reading is enough.
 		orders.POST("/label-scan", orderRead, h.LabelScanOrder)
+		// Pick an order's "Đơn vị gửi" — from the scan box (an unknown one must be
+		// picked before printing) or the order page. Whoever runs the ship queue or
+		// edits orders; re-checked in the service.
+		orders.PUT("/:id/shipping-channel", perm(manage(models.FeatShipQueue), manage(models.FeatOrders)), h.SetOrderShippingChannel)
 		orders.PATCH("/:id/tracking", trackingManage, h.UpdateOrderTracking)
 		// Bulk tracking assignment from the CS Excel: template → preview (dry run,
 		// nothing written) → commit (only the confirmed assignments). Same guard as

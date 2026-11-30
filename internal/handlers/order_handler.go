@@ -267,6 +267,8 @@ func itemFilterFrom(c *gin.Context) repositories.ItemFilter {
 		// ?with_files=1 — kèm cờ production_files_ready ("Đã có file SX") cho từng
 		// dòng: một câu lệnh nữa, nên chỉ màn Đơn hàng/Sản phẩm bật.
 		WithFilesReady: c.Query("with_files") == "1" || c.Query("with_files") == "true",
+		// ?channel=<id>|unknown — Đơn vị gửi của đơn; unknown = chưa rõ (NULL).
+		Channel: repositories.ParseChannelFilter(c.Query("channel")),
 	}
 }
 

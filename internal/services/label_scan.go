@@ -8,9 +8,12 @@ import (
 )
 
 // LabelScanResult is what the "Quét in label" box needs to know about the order a
-// scanner just read: which order it is, whether it has a label to print and
-// whether QC is finished. It is READ-ONLY — scanning to print a label never moves
-// the order, never hands it off and never calls THE.
+// scanner just read: which order it is, which forwarder it goes with ("ĐI GKE"),
+// whether it has a label to print and whether QC is finished. It is READ-ONLY —
+// scanning to print a label never moves the order, never hands it off and never
+// calls THE. ChannelUnknown (no channel: an outside label from an unknown host)
+// makes the box refuse to print until someone picks the channel
+// (PUT /orders/:id/shipping-channel).
 type LabelScanResult struct {
 	OrderID      uint   `json:"order_id"`
 	InternalCode string `json:"internal_code"`
@@ -25,6 +28,8 @@ type LabelScanResult struct {
 	QCDone          bool `json:"qc_done"`
 	UnfinishedItems int  `json:"unfinished_items,omitempty"`
 	TotalItems      int  `json:"total_items,omitempty"`
+	// "Đơn vị gửi": shipping_channel_id / _name / _color / _explicit + channel_unknown.
+	ChannelView
 }
 
 // LabelScan resolves whatever the scanner read (order QR "100048" or product tem
@@ -57,6 +62,13 @@ func (s *PackingService) LabelScan(actor Actor, code string) (*LabelScanResult, 
 		QCDone:           len(live) > 0 && waiting == 0,
 		UnfinishedItems:  waiting, TotalItems: len(live),
 	}
+	names, err := s.repo.ShippingChannel.Names()
+	if err != nil {
+		// Unlike the THE tracking below this is not display-only: it decides
+		// whether the box may print, so a failed read is an error, not "unknown".
+		return nil, apperr.Internal("could not load shipping channels").Wrap(err)
+	}
+	res.ChannelView = channelViewOf(names, order.ShippingChannelID, order.ShippingChannelExplicit)
 	// Display-only: a failure to read shipments must not block printing.
 	if shipments, _ := s.repo.Carrier.LatestShipmentsByOrder([]uint{order.ID}); shipments != nil {
 		if sh, ok := shipments[order.ID]; ok && sh.Status == models.ShipmentLabeled {

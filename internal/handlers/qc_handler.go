@@ -84,6 +84,8 @@ func (h *Handlers) QCResults(c *gin.Context) {
 		DateTo:   timeQueryPtr(c, "date_to"),
 		// handed_over=false → hàng đợi "chờ gửi cho THE"; true → màn hành trình.
 		HandedOver: boolQueryPtr(c, "handed_over"),
+		// ?channel=<id>|unknown — Đơn vị gửi (màn Chờ gửi hàng).
+		Channel: repositories.ParseChannelFilter(c.Query("channel")),
 	}
 	rows, summary, total, err := h.svc.QC.QCResults(f)
 	if err != nil {

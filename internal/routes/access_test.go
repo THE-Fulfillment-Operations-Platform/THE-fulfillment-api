@@ -88,6 +88,16 @@ var routeCases = []routeCase{
 	{"POST", "/api/skus", oOpsAdmin, nil},
 	{"POST", "/api/skus/bulk-delete", oAdminOwner, nil},
 	{"POST", "/api/skus/bulk-active", oOpsAdmin, nil},
+	// "Đơn vị gửi" (new 30/11/2026): read by every internal screen like the other
+	// reference lists; written with Master Data's manage (deleting only ever
+	// removes an unused channel, so no ADMIN/OWNER bar on top).
+	{"GET", "/api/shipping-channels", oOrderRead, nil},
+	{"POST", "/api/shipping-channels", oOpsAdmin, nil},
+	{"PUT", "/api/shipping-channels/1", oOpsAdmin, nil},
+	{"DELETE", "/api/shipping-channels/1", oOpsAdmin, nil},
+	// Picking an order's channel: the label station (ship queue manage) or
+	// whoever edits orders.
+	{"PUT", "/api/orders/1/shipping-channel", oShipCarrier, nil},
 
 	{"GET", "/api/orders", oOrderRead, nil},
 	{"GET", "/api/orders/1", oOrderRead, nil},

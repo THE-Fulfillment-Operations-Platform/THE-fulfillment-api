@@ -291,10 +291,15 @@ type OrderCodeRef struct {
 	ExternalLabelURL string              `json:"external_label_url"`
 	SellerStatus     models.SellerStatus `json:"seller_status"`
 	HandedOverAt     *time.Time          `json:"handed_over_at"`
+	// The order's "Đơn vị gửi" — the label import compares a "Dịch vụ gửi" cell
+	// against it (assign / overwrite a stated one / unchanged).
+	ShippingChannelID       *uint `json:"shipping_channel_id"`
+	ShippingChannelExplicit bool  `json:"shipping_channel_explicit"`
 }
 
 const orderCodeRefColumns = "orders.id, orders.internal_code, orders.store_order_id, " +
-	"orders.shipping_name, orders.tracking_number, orders.external_label_url, orders.seller_status, orders.handed_over_at"
+	"orders.shipping_name, orders.tracking_number, orders.external_label_url, orders.seller_status, orders.handed_over_at, " +
+	"orders.shipping_channel_id, orders.shipping_channel_explicit"
 
 func (r *OrderRepository) refsWhere(cond string, args ...interface{}) ([]OrderCodeRef, error) {
 	var rows []OrderCodeRef
@@ -798,6 +803,8 @@ type ItemFilter struct {
 	// label" của file import): "yes" = đơn đã up label, "no" = chưa. Giá trị khác =
 	// không lọc. Anh Kiên 30/11: "lọc được đơn nào mà A đã up label chưa".
 	ExternalLabel string
+	// Channel lọc theo "Đơn vị gửi" của đơn (?channel=<id>|unknown).
+	Channel ChannelFilter
 	// WithFilesReady điền OrderItem.ProductionFilesReady cho các dòng của trang (1
 	// câu lệnh nữa tới DB). Chỉ màn Đơn hàng/Sản phẩm bật (?with_files=1).
 	WithFilesReady bool
@@ -1277,6 +1284,7 @@ func (r *OrderItemRepository) baseQuery(f ItemFilter) *gorm.DB {
 	case "no":
 		q = q.Where("COALESCE(TRIM(orders.external_label_url), '') = ''")
 	}
+	q = f.Channel.apply(q)
 	if f.Packed {
 		// Nhóm hiện chip "Đã đóng gói": đơn PACKED, đã duyệt, chưa huỷ.
 		q = q.Where("orders.seller_status = ?", models.SellerStatusPacked)

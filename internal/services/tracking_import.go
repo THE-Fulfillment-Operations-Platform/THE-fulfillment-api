@@ -57,6 +57,9 @@ type TrackingImportRow struct {
 	// pdf) for the same order. Optional — a line may carry the tracking number,
 	// the label link, or both (see ExternalLabelURL on the order).
 	LabelURL string `json:"label_url,omitempty"`
+	// Channel: the optional "Dịch vụ gửi" cell — a channel NAME from the "Đơn vị
+	// gửi" list, stated for the order (explicit; the label host no longer decides).
+	Channel string `json:"channel,omitempty"`
 }
 
 // MaxExternalLabelURLLen mirrors orders.external_label_url (size:500).
@@ -92,6 +95,8 @@ const (
 	TrackingIssueBadLabel = "BAD_LABEL"
 	// TrackingIssueSharedLabel: one label link on several different orders.
 	TrackingIssueSharedLabel = "SHARED_LABEL"
+	// TrackingIssueBadChannel: the "Dịch vụ gửi" cell names no active channel.
+	TrackingIssueBadChannel = "BAD_CHANNEL"
 )
 
 // TrackingImportMatch is a file line the matcher resolved to exactly one order.
@@ -109,6 +114,13 @@ type TrackingImportMatch struct {
 	LabelURL     string `json:"label_url,omitempty"`
 	CurrentLabel string `json:"current_label,omitempty"`
 	LabelAction  string `json:"label_action,omitempty"`
+	// Channel side ("Dịch vụ gửi"), empty when the line states none. ASSIGN = the
+	// order's channel is derived today and becomes this stated one; OVERWRITE =
+	// someone already stated a different one; UNCHANGED = same stated channel.
+	Channel           string `json:"channel,omitempty"`
+	ShippingChannelID *uint  `json:"shipping_channel_id,omitempty"`
+	CurrentChannel    string `json:"current_channel,omitempty"`
+	ChannelAction     string `json:"channel_action,omitempty"`
 }
 
 // TrackingImportIssue is a file line that will NOT be applied, with the reason.
@@ -117,6 +129,7 @@ type TrackingImportIssue struct {
 	OrderKey       string `json:"order_key"`
 	TrackingNumber string `json:"tracking_number,omitempty"`
 	LabelURL       string `json:"label_url,omitempty"`
+	Channel        string `json:"channel,omitempty"`
 	Code           string `json:"code"`
 	Reason         string `json:"reason"`
 }
@@ -136,6 +149,10 @@ type TrackingImportSummary struct {
 	LabelAssign    int `json:"label_assign"`
 	LabelOverwrite int `json:"label_overwrite"`
 	LabelUnchanged int `json:"label_unchanged"`
+	// Channel counters, over the lines with a "Dịch vụ gửi" cell.
+	ChannelAssign    int `json:"channel_assign"`
+	ChannelOverwrite int `json:"channel_overwrite"`
+	ChannelUnchanged int `json:"channel_unchanged"`
 	// MergedRows: extra lines of an order already covered by an earlier line (a
 	// label shared by several product lines) — folded in, not an issue.
 	MergedRows   int   `json:"merged_rows"`
@@ -160,9 +177,11 @@ type TrackingImportPreview struct {
 // TrackingAssignment is one confirmed (order, number) pair sent back on commit.
 type TrackingAssignment struct {
 	OrderID uint `json:"order_id" binding:"required"`
-	// TrackingNumber and LabelURL are each optional but at least one is needed.
-	TrackingNumber string `json:"tracking_number"`
-	LabelURL       string `json:"label_url"`
+	// TrackingNumber, LabelURL and ShippingChannelID are each optional but at
+	// least one is needed. ShippingChannelID states the order's channel.
+	TrackingNumber    string `json:"tracking_number"`
+	LabelURL          string `json:"label_url"`
+	ShippingChannelID *uint  `json:"shipping_channel_id"`
 }
 
 // TrackingImportCommitInput carries the assignments the operator confirmed —
@@ -225,6 +244,11 @@ var (
 		"linklabel": true, "labelurl": true, "label": true, "labellink": true,
 		"urllabel": true, "linkpdf": true, "pdflabel": true, "labelpdf": true,
 		"linknhãn": true, "linknhan": true,
+	}
+	// The optional "Dịch vụ gửi" column: a channel name from the "Đơn vị gửi" list.
+	trackingChannelHeaderKeys = map[string]bool{
+		"dịchvụgửi": true, "dichvugui": true, "dịchvụgửihàng": true, "dichvuguihang": true,
+		"đơnvịgửi": true, "donvigui": true, "shippingchannel": true, "forwarder": true,
 	}
 	trackingNumberHeaderKeys = map[string]bool{
 		"tracking": true, "trackingnumber": true, "trackingcode": true, "trackingid": true,
@@ -336,7 +360,7 @@ func trackingFileFromRecords(records [][]string) (*TrackingImportFile, error) {
 	if len(records) < 2 {
 		return nil, apperr.BadRequest("File phải có dòng tiêu đề và ít nhất một dòng dữ liệu")
 	}
-	orderCol, internalCol, trackCol, labelCol := -1, -1, -1, -1
+	orderCol, internalCol, trackCol, labelCol, channelCol := -1, -1, -1, -1, -1
 	journeyExport := false
 	for i, h := range records[0] {
 		key := normalizeTrackingHeader(h)
@@ -352,6 +376,8 @@ func trackingFileFromRecords(records [][]string) (*TrackingImportFile, error) {
 			trackCol = i
 		case trackingLabelHeaderKeys[key] && labelCol == -1:
 			labelCol = i
+		case trackingChannelHeaderKeys[key] && channelCol == -1:
+			channelCol = i
 		}
 	}
 	// Key column: the internal code when present, else the generic order column.
@@ -361,8 +387,9 @@ func trackingFileFromRecords(records [][]string) (*TrackingImportFile, error) {
 		keyCol, fallbackCol = internalCol, orderCol
 	}
 	// The label link is an alternative payload: a file may carry tracking numbers,
-	// label links, or both. At least one of the two columns must exist.
-	if keyCol == -1 || (trackCol == -1 && labelCol == -1) {
+	// label links, or both — and/or a "Dịch vụ gửi" per order. At least one of
+	// those columns must exist.
+	if keyCol == -1 || (trackCol == -1 && labelCol == -1 && channelCol == -1) {
 		return nil, apperr.BadRequest(
 			"Không nhận diện được cột OrderID và cột Mã vận đơn / Link label — tải file mẫu để xem đúng định dạng")
 	}
@@ -375,21 +402,21 @@ func trackingFileFromRecords(records [][]string) (*TrackingImportFile, error) {
 	out := &TrackingImportFile{JourneyExport: journeyExport}
 	rows := make([]TrackingImportRow, 0, len(records)-1)
 	for i, rec := range records[1:] {
-		key, number, label := cell(rec, keyCol), cell(rec, trackCol), cell(rec, labelCol)
+		key, number, label, channel := cell(rec, keyCol), cell(rec, trackCol), cell(rec, labelCol), cell(rec, channelCol)
 		if key == "" {
 			key = cell(rec, fallbackCol)
 		}
-		if key == "" && number == "" && label == "" {
+		if key == "" && number == "" && label == "" && channel == "" {
 			continue // fully blank line — Excel files end with plenty of them
 		}
-		if journeyExport && number == "" && label == "" {
+		if journeyExport && number == "" && label == "" && channel == "" {
 			// An exported order the operator did not fill. The bulk path never
 			// clears a number anyway, so skipping is exactly what an EMPTY_TRACKING
 			// issue would have done — minus a red alert listing hundreds of rows.
 			out.SkippedBlank++
 			continue
 		}
-		rows = append(rows, TrackingImportRow{Row: i + 1, OrderKey: key, TrackingNumber: number, LabelURL: label})
+		rows = append(rows, TrackingImportRow{Row: i + 1, OrderKey: key, TrackingNumber: number, LabelURL: label, Channel: channel})
 	}
 	if len(rows) == 0 {
 		if out.SkippedBlank > 0 {
@@ -443,17 +470,18 @@ func normalizeExternalLabelURL(v string) (string, string) {
 // ---------- template ----------
 
 // TrackingImportTemplateXLSX renders the template CS downloads: order id, tracking
-// number (optional when the line only brings a label) and the label link (optional
-// too). The sample rows show both accepted identifiers — a shop order id and an
-// internal code — and a label shared by two product lines of one order.
+// number (optional when the line only brings a label), the label link (optional
+// too) and "Dịch vụ gửi" (optional: blank = decided by the label link). The sample
+// rows show both accepted identifiers — a shop order id and an internal code — and
+// a label shared by two product lines of one order.
 func (s *OrderService) TrackingImportTemplateXLSX() ([]byte, string, error) {
 	grid := [][]string{
-		{"OrderID", "Mã vận đơn", "Link label"},
-		{"4141801137", "92612903029511573030094547", "https://file.gkelogistics.com/labels/4141801137.pdf"},
-		{"100111", "", "https://file.gkelogistics.com/labels/100111.pdf"},
-		{"100111", "", "https://file.gkelogistics.com/labels/100111.pdf"},
+		{"OrderID", "Mã vận đơn", "Link label", "Dịch vụ gửi"},
+		{"4141801137", "92612903029511573030094547", "https://file.gkelogistics.com/labels/4141801137.pdf", ""},
+		{"100111", "", "https://file.gkelogistics.com/labels/100111.pdf", "GKE"},
+		{"100111", "", "https://file.gkelogistics.com/labels/100111.pdf", "GKE"},
 	}
-	data, err := buildTemplateXLSX("Gắn mã vận đơn và label", grid, []float64{24, 36, 60})
+	data, err := buildTemplateXLSX("Gắn mã vận đơn và label", grid, []float64{24, 36, 60, 16})
 	if err != nil {
 		return nil, "", err
 	}
@@ -511,8 +539,19 @@ func (s *OrderService) PreviewTrackingImport(actor Actor, rows []TrackingImportR
 	issue := func(row TrackingImportRow, code, reason string) {
 		issues = append(issues, TrackingImportIssue{
 			Row: row.Row, OrderKey: row.OrderKey, TrackingNumber: row.TrackingNumber,
-			LabelURL: row.LabelURL, Code: code, Reason: reason,
+			LabelURL: row.LabelURL, Channel: row.Channel, Code: code, Reason: reason,
 		})
+	}
+
+	// "Dịch vụ gửi" cells are matched against the channel list once per file.
+	var rules channelRules
+	for _, row := range rows {
+		if row.Channel != "" {
+			if rules, err = loadChannelRules(s.repo); err != nil {
+				return nil, err
+			}
+			break
+		}
 	}
 
 	for _, row := range rows {
@@ -520,7 +559,7 @@ func (s *OrderService) PreviewTrackingImport(actor Actor, rows []TrackingImportR
 			issue(row, TrackingIssueEmptyOrder, "Thiếu mã đơn")
 			continue
 		}
-		if row.TrackingNumber == "" && row.LabelURL == "" {
+		if row.TrackingNumber == "" && row.LabelURL == "" && row.Channel == "" {
 			issue(row, TrackingIssueEmptyTracking, "Thiếu mã vận đơn (hoặc link label)")
 			continue
 		}
@@ -536,6 +575,15 @@ func (s *OrderService) PreviewTrackingImport(actor Actor, rows []TrackingImportR
 				continue
 			}
 			row.LabelURL = clean
+		}
+		var channelID *uint
+		if row.Channel != "" {
+			c, reason := rules.explicitByName(row.Channel)
+			if reason != "" {
+				issue(row, TrackingIssueBadChannel, reason)
+				continue
+			}
+			row.Channel, channelID = c.Name, &c.ID
 		}
 		// Internal code first — it is unique by construction. A store order id is a
 		// repeatable label, so several orders answering to it is a real possibility
@@ -560,6 +608,7 @@ func (s *OrderService) PreviewTrackingImport(actor Actor, rows []TrackingImportR
 			Row: row.Row, OrderID: ref.ID, InternalCode: ref.InternalCode,
 			StoreOrderID: ref.StoreOrderID, ShippingName: ref.ShippingName,
 			TrackingNumber: row.TrackingNumber, LabelURL: row.LabelURL,
+			Channel: row.Channel, ShippingChannelID: channelID,
 		})
 	}
 
@@ -582,7 +631,7 @@ func (s *OrderService) PreviewTrackingImport(actor Actor, rows []TrackingImportR
 		if len(idxs) < 2 {
 			continue
 		}
-		numbers, labels := map[string]bool{}, map[string]bool{}
+		numbers, labels, channels := map[string]bool{}, map[string]bool{}, map[uint]bool{}
 		for _, i := range idxs {
 			if n := matches[i].TrackingNumber; n != "" {
 				numbers[strings.ToUpper(n)] = true
@@ -590,16 +639,23 @@ func (s *OrderService) PreviewTrackingImport(actor Actor, rows []TrackingImportR
 			if l := matches[i].LabelURL; l != "" {
 				labels[l] = true
 			}
+			if c := matches[i].ShippingChannelID; c != nil {
+				channels[*c] = true
+			}
 		}
-		if len(numbers) > 1 || len(labels) > 1 {
+		if len(numbers) > 1 || len(labels) > 1 || len(channels) > 1 {
 			reason := "File chứa nhiều mã vận đơn khác nhau cho cùng một đơn — hệ thống không tự chọn"
-			if len(numbers) <= 1 {
+			switch {
+			case len(numbers) > 1:
+			case len(labels) > 1:
 				reason = "File chứa nhiều link label khác nhau cho cùng một đơn — hệ thống không tự chọn"
+			default:
+				reason = "File ghi nhiều Dịch vụ gửi khác nhau cho cùng một đơn — hệ thống không tự chọn"
 			}
 			for _, i := range idxs {
 				drop[i] = true
 				issue(TrackingImportRow{Row: matches[i].Row, OrderKey: matches[i].InternalCode,
-					TrackingNumber: matches[i].TrackingNumber, LabelURL: matches[i].LabelURL}, TrackingIssueConflict, reason)
+					TrackingNumber: matches[i].TrackingNumber, LabelURL: matches[i].LabelURL, Channel: matches[i].Channel}, TrackingIssueConflict, reason)
 			}
 			continue
 		}
@@ -611,6 +667,9 @@ func (s *OrderService) PreviewTrackingImport(actor Actor, rows []TrackingImportR
 			}
 			if matches[first].LabelURL == "" {
 				matches[first].LabelURL = matches[i].LabelURL
+			}
+			if matches[first].ShippingChannelID == nil {
+				matches[first].Channel, matches[first].ShippingChannelID = matches[i].Channel, matches[i].ShippingChannelID
 			}
 			if matches[i].LabelURL != "" || matches[i].TrackingNumber == "" {
 				mergedRows++ // shared label line: folded in silently
@@ -650,6 +709,19 @@ func (s *OrderService) PreviewTrackingImport(actor Actor, rows []TrackingImportR
 		default:
 			m.LabelAction = TrackingActionOverwrite
 			m.CurrentLabel = current
+		}
+		switch {
+		case m.ShippingChannelID == nil:
+		case !ref.ShippingChannelExplicit:
+			m.ChannelAction = TrackingActionAssign
+		case ref.ShippingChannelID != nil && *ref.ShippingChannelID == *m.ShippingChannelID:
+			m.ChannelAction = TrackingActionUnchanged
+			m.CurrentChannel = m.Channel
+		default:
+			m.ChannelAction = TrackingActionOverwrite
+			if c := rules.byID(ref.ShippingChannelID); c != nil {
+				m.CurrentChannel = c.Name
+			}
 		}
 	}
 
@@ -766,6 +838,14 @@ func (s *OrderService) PreviewTrackingImport(actor Actor, rows []TrackingImportR
 		case TrackingActionUnchanged:
 			summary.LabelUnchanged++
 		}
+		switch m.ChannelAction {
+		case TrackingActionAssign:
+			summary.ChannelAssign++
+		case TrackingActionOverwrite:
+			summary.ChannelOverwrite++
+		case TrackingActionUnchanged:
+			summary.ChannelUnchanged++
+		}
 	}
 
 	// The other direction: which handed-over-in-range orders (still without a
@@ -833,13 +913,23 @@ func (s *OrderService) CommitTrackingImport(actor Actor, in TrackingImportCommit
 		return nil, apperr.BadRequest(fmt.Sprintf("Tối đa %d đơn mỗi lần gắn — chia nhỏ file và thử lại", MaxTrackingCommitBatch))
 	}
 
+	// One channel list for the whole batch: a new label re-derives the channel
+	// of orders nobody stated one for, and a "Dịch vụ gửi" states one.
+	rules, err := loadChannelRules(s.repo)
+	if err != nil {
+		return nil, err
+	}
 	res := &TrackingImportCommitResult{}
 	seen := map[uint]bool{}
 	for _, a := range in.Assignments {
 		number := strings.TrimSpace(a.TrackingNumber)
 		label, labelReason := normalizeExternalLabelURL(a.LabelURL)
-		if a.OrderID == 0 || (number == "" && label == "" && labelReason == "") {
-			res.Failed = append(res.Failed, TrackingCommitFailure{OrderID: a.OrderID, Reason: "Thiếu order_id hoặc mã vận đơn / link label"})
+		if a.OrderID == 0 || (number == "" && label == "" && labelReason == "" && a.ShippingChannelID == nil) {
+			res.Failed = append(res.Failed, TrackingCommitFailure{OrderID: a.OrderID, Reason: "Thiếu order_id hoặc mã vận đơn / link label / dịch vụ gửi"})
+			continue
+		}
+		if a.ShippingChannelID != nil && rules.activeByID(*a.ShippingChannelID) == nil {
+			res.Failed = append(res.Failed, TrackingCommitFailure{OrderID: a.OrderID, Reason: "Đơn vị gửi không có hoặc đang ngừng dùng — đối chiếu lại file"})
 			continue
 		}
 		if labelReason != "" {
@@ -865,7 +955,13 @@ func (s *OrderService) CommitTrackingImport(actor Actor, in TrackingImportCommit
 			}
 		}
 		if label != "" {
-			if err := s.setExternalLabel(actor, a.OrderID, label); err != nil {
+			if err := s.setExternalLabel(actor, a.OrderID, label, rules); err != nil {
+				failure(err)
+				continue
+			}
+		}
+		if a.ShippingChannelID != nil {
+			if _, err := s.stateShippingChannel(actor, a.OrderID, a.ShippingChannelID, rules); err != nil {
 				failure(err)
 				continue
 			}
@@ -878,9 +974,10 @@ func (s *OrderService) CommitTrackingImport(actor Actor, in TrackingImportCommit
 }
 
 // setExternalLabel stores the outside label link on the order, with an audit
-// entry holding the old and new link. It touches nothing else — no tracking
-// state, no provider call: the link is only a print source for the warehouse.
-func (s *OrderService) setExternalLabel(actor Actor, orderID uint, label string) error {
+// entry holding the old and new link. No tracking state, no provider call: the
+// link is a print source for the warehouse — and, unless someone stated the
+// order's channel, what decides it (rules.labelChangeFields).
+func (s *OrderService) setExternalLabel(actor Actor, orderID uint, label string, rules channelRules) error {
 	order, err := s.GetOrder(orderID)
 	if err != nil {
 		return err
@@ -888,7 +985,7 @@ func (s *OrderService) setExternalLabel(actor Actor, orderID uint, label string)
 	if order.ExternalLabelURL == label {
 		return nil
 	}
-	if err := s.repo.Order.UpdateTracking(order.ID, map[string]interface{}{"external_label_url": label}); err != nil {
+	if err := s.repo.Order.UpdateTracking(order.ID, rules.labelChangeFields(order.ShippingChannelExplicit, label)); err != nil {
 		return apperr.Internal("could not save external label").Wrap(err)
 	}
 	s.audit.Log(actor, "ORDER_EXTERNAL_LABEL_SET", "order", &order.ID,
@@ -909,7 +1006,13 @@ func (s *OrderService) ClearExternalLabel(actor Actor, orderID uint) error {
 	if strings.TrimSpace(order.ExternalLabelURL) == "" {
 		return apperr.NotFound("Đơn này không có link label ngoài")
 	}
-	if err := s.repo.Order.UpdateTracking(order.ID, map[string]interface{}{"external_label_url": ""}); err != nil {
+	// No link any more: a derived channel goes back to the no-label default
+	// (THE); a stated one stays as stated.
+	rules, err := loadChannelRules(s.repo)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.Order.UpdateTracking(order.ID, rules.labelChangeFields(order.ShippingChannelExplicit, "")); err != nil {
 		return apperr.Internal("could not clear external label").Wrap(err)
 	}
 	s.audit.Log(actor, "ORDER_EXTERNAL_LABEL_SET", "order", &order.ID,

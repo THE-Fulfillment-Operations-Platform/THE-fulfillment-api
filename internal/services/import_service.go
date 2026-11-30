@@ -94,6 +94,11 @@ type ImportRow struct {
 	// and left "ShippingPhone" empty does not ship a parcel with no phone number.
 	PhoneAlt string `json:"Phone"`
 	Note     string `json:"Note"`
+	// ShippingChannel is the optional "Dịch vụ gửi" column: a channel name from
+	// the "Đơn vị gửi" list, stated for the whole order. Blank = the rule decides
+	// (no outside label → THE). Ignored on a seller's own upload — the forwarder
+	// is the workshop's business (see previewSellerRows).
+	ShippingChannel string `json:"ShippingChannel"`
 }
 
 // RecipientPhone is the one phone number the order carries: "ShippingPhone" when
@@ -221,6 +226,7 @@ const (
 	fShipName  = "ShippingName"
 	fShipAddr1 = "ShippingAddress1"
 	fShipCntry = "ShippingCountry"
+	fChannel   = "ShippingChannel"
 )
 
 // headerToField maps a normalized header key onto the field it fills. It holds
@@ -312,6 +318,15 @@ var headerToField = map[string]headerField{
 	"note":            hf("Note", func(r *ImportRow, v string) { r.Note = v }),
 	"ghichú":          hf("Note", func(r *ImportRow, v string) { r.Note = v }),
 	"ghichu":          hf("Note", func(r *ImportRow, v string) { r.Note = v }),
+
+	// --- Order level: "Dịch vụ gửi" (Đơn vị gửi, optional) ---
+	"dịchvụgửi":       hf(fChannel, func(r *ImportRow, v string) { r.ShippingChannel = v }),
+	"dichvugui":       hf(fChannel, func(r *ImportRow, v string) { r.ShippingChannel = v }),
+	"dịchvụgửihàng":   hf(fChannel, func(r *ImportRow, v string) { r.ShippingChannel = v }),
+	"dichvuguihang":   hf(fChannel, func(r *ImportRow, v string) { r.ShippingChannel = v }),
+	"đơnvịgửi":        hf(fChannel, func(r *ImportRow, v string) { r.ShippingChannel = v }),
+	"donvigui":        hf(fChannel, func(r *ImportRow, v string) { r.ShippingChannel = v }),
+	"shippingchannel": hf(fChannel, func(r *ImportRow, v string) { r.ShippingChannel = v }),
 }
 
 func atoiSafe(v string) int {
@@ -366,8 +381,12 @@ var orderImportTemplateHeaders = []string{
 	"Địa chỉ nhận", "Địa chỉ nhận (Phụ)", "Thành phố", "Mã vùng", "Zipcode", "Quốc Gia",
 	"ORDER ID", "MÃ SKU", "Mã ảnh (nếu có)", "SỐ LƯỢNG",
 	"DESIGN ORDER", "designBack", "Mockup", "EngraveText (if have)",
-	"ShippingPhone", "Note",
+	"ShippingPhone", "Note", orderImportChannelHeader,
 }
+
+// orderImportChannelHeader is the optional "Dịch vụ gửi" column, last so the
+// seller's copy of the template can simply drop it (SellerOrderImportTemplateXLSX).
+const orderImportChannelHeader = "Dịch vụ gửi"
 
 // orderImportTemplateSample gives two rows of ONE order (same ORDER ID = one
 // order, two products): a one-sided product (front only) and a two-sided one
@@ -376,12 +395,12 @@ var orderImportTemplateSample = [][]string{
 	{"SELLER01", "acc-001", "Etsy-Demo", "2026-08-20", "John Doe", "12 Main St", "", "Austin", "TX", "73301", "US",
 		"Etsy-9001", "WOOD-01", "IMG-9001", "1",
 		"https://designs.example.com/9001-front.png", "", "https://mockups.example.com/etsy-9001-1.png", "Hello",
-		"+1900000000", "First order"},
+		"+1900000000", "First order", ""},
 	{"SELLER01", "acc-001", "Etsy-Demo", "2026-08-20", "John Doe", "12 Main St", "", "Austin", "TX", "73301", "US",
 		"Etsy-9001", "MICA-02", "IMG-9002", "2",
 		"https://designs.example.com/9002-front.png", "https://designs.example.com/9002-back.png",
 		"https://mockups.example.com/etsy-9001-2.png", "",
-		"+1900000000", ""},
+		"+1900000000", "", ""},
 }
 
 // orderImportTemplateWidths sets per-column Excel widths (in characters): wide for
@@ -391,7 +410,7 @@ var orderImportTemplateWidths = []float64{
 	26, 20, 14, 10, 10, 10,
 	14, 14, 14, 10,
 	40, 40, 40, 18,
-	16, 22,
+	16, 22, 16,
 }
 
 // OrderImportTemplateXLSX renders the order-import template as a real .xlsx
@@ -401,6 +420,21 @@ var orderImportTemplateWidths = []float64{
 func (s *ImportService) OrderImportTemplateXLSX() ([]byte, string, error) {
 	grid := append([][]string{orderImportTemplateHeaders}, orderImportTemplateSample...)
 	data, err := buildTemplateXLSX("Đơn hàng", grid, orderImportTemplateWidths)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, "order-import-template.xlsx", nil
+}
+
+// SellerOrderImportTemplateXLSX is the same template without "Dịch vụ gửi":
+// which forwarder carries a parcel is the workshop's business, not the seller's.
+func (s *ImportService) SellerOrderImportTemplateXLSX() ([]byte, string, error) {
+	n := len(orderImportTemplateHeaders) - 1 // the channel column is last
+	grid := [][]string{orderImportTemplateHeaders[:n]}
+	for _, row := range orderImportTemplateSample {
+		grid = append(grid, row[:n])
+	}
+	data, err := buildTemplateXLSX("Đơn hàng", grid, orderImportTemplateWidths[:n])
 	if err != nil {
 		return nil, "", err
 	}
@@ -869,6 +903,18 @@ func inspectImportFile(rows []ImportRow, hdr HeaderReport) importFileFacts {
 // caller's to report, once. skus is the SKU lookup for the whole file.
 func (s *ImportService) previewSellerRows(actor Actor, seller repositories.SellerIdentity, source, filename string, rows []numberedRow, file importFileFacts, skus map[string]repositories.SKUInfo) (*PreviewResult, error) {
 	sellerID := seller.ID
+	// "Dịch vụ gửi" is the workshop's own column: a seller's upload never states
+	// the forwarder (their template has no such column; a cell typed anyway is
+	// dropped here, before validation and before the rows are stored).
+	if actor.Role == models.RoleSeller {
+		for i := range rows {
+			rows[i].Row.ShippingChannel = ""
+		}
+	}
+	channelErrs, err := s.orderChannelErrors(rows)
+	if err != nil {
+		return nil, err
+	}
 	// Which StoreOrderIDs already exist for this seller — one query, so the
 	// per-row loop below never touches the database.
 	storeOrderIDs := make([]string, 0, len(rows))
@@ -906,6 +952,10 @@ func (s *ImportService) previewSellerRows(actor Actor, seller repositories.Selle
 		n, row := nr.Number, nr.Row
 		if e := s.validateRow(n, row, skus, seller); e != nil {
 			importErrors = append(importErrors, *e)
+			continue
+		}
+		if e, bad := channelErrs[n]; bad {
+			importErrors = append(importErrors, e)
 			continue
 		}
 		validRows = append(validRows, row)
@@ -1007,6 +1057,99 @@ func (s *ImportService) previewSellerRows(actor Actor, seller repositories.Selle
 	}, nil
 }
 
+// Error codes of the "Dịch vụ gửi" column. They are ORDER-level: every row of
+// the order carries the error and the whole order stays out of the commit.
+const (
+	codeChannelUnknown  = "CHANNEL_UNKNOWN"
+	codeChannelInactive = "CHANNEL_INACTIVE"
+	codeChannelConflict = "CHANNEL_CONFLICT"
+)
+
+// orderChannelErrors checks the "Dịch vụ gửi" column order by order: rows
+// sharing an ORDER ID are one order, which has one channel. It returns, keyed by
+// line number, the error for EVERY row of an order whose cells name an unknown
+// or retired channel, or disagree with each other — refusing only the bad row
+// would commit the order without that line, or with a channel nobody stated.
+// Blank cells do not count: order-level columns are often filled on the first
+// row only. Nothing to check (no cell filled) = no database read.
+func (s *ImportService) orderChannelErrors(rows []numberedRow) (map[int]models.ImportError, error) {
+	out := map[int]models.ImportError{}
+	filled := false
+	for _, nr := range rows {
+		if strings.TrimSpace(nr.Row.ShippingChannel) != "" {
+			filled = true
+			break
+		}
+	}
+	if !filled {
+		return out, nil
+	}
+	rules, err := loadChannelRules(s.repo)
+	if err != nil {
+		return nil, err
+	}
+	type orderChannels struct {
+		rows      []numberedRow
+		names     map[uint]string
+		code, bad string
+		badRow    int
+	}
+	byOrder := map[string]*orderChannels{}
+	var keys []string
+	for _, nr := range rows {
+		key := strings.ToLower(strings.TrimSpace(nr.Row.StoreOrderID))
+		st, ok := byOrder[key]
+		if !ok {
+			st = &orderChannels{names: map[uint]string{}}
+			byOrder[key] = st
+			keys = append(keys, key)
+		}
+		st.rows = append(st.rows, nr)
+		cell := strings.TrimSpace(nr.Row.ShippingChannel)
+		if cell == "" {
+			continue
+		}
+		c, reason := rules.explicitByName(cell)
+		if reason != "" {
+			if st.bad == "" {
+				st.code, st.bad, st.badRow = codeChannelUnknown, reason, nr.Number
+				if rules.byName(cell) != nil {
+					st.code = codeChannelInactive
+				}
+			}
+			continue
+		}
+		st.names[c.ID] = c.Name
+	}
+	for _, key := range keys {
+		st := byOrder[key]
+		code, msg := st.code, st.bad
+		if msg == "" && len(st.names) > 1 {
+			list := make([]string, 0, len(st.names))
+			for _, n := range st.names {
+				list = append(list, n)
+			}
+			sort.Strings(list)
+			code, msg = codeChannelConflict, "Các dòng cùng ORDER ID ghi Dịch vụ gửi khác nhau ("+strings.Join(list, " / ")+")"
+		}
+		if msg == "" {
+			continue
+		}
+		for _, nr := range st.rows {
+			m := msg
+			if code != codeChannelConflict && nr.Number != st.badRow {
+				m = "Dòng " + itoa(st.badRow) + " cùng ORDER ID: " + msg + " — cả đơn chưa nhập"
+			}
+			out[nr.Number] = models.ImportError{
+				RowNumber: nr.Number, StoreOrderID: nr.Row.StoreOrderID, SKU: nr.Row.SKU,
+				Field: "Dịch vụ gửi", ErrorCode: code, Message: m,
+				Suggestion: "Ghi đúng tên trong Cài đặt → Đơn vị gửi (mọi dòng của đơn ghi giống nhau), hoặc để trống để hệ thống tự chọn",
+			}
+		}
+	}
+	return out, nil
+}
+
 // Commit turns a PREVIEW import job's stored valid rows into orders + items.
 // Rows sharing a StoreOrderID become one order with many items.
 func (s *ImportService) Commit(actor Actor, jobID uint) (*models.ImportJob, error) {
@@ -1078,6 +1221,33 @@ func (s *ImportService) Commit(actor Actor, jobID uint) (*models.ImportJob, erro
 			orderKeys = append(orderKeys, key)
 		}
 		g.items = append(g.items, row)
+	}
+
+	// "Dịch vụ gửi": the order's stated channel (first filled cell — preview
+	// already refused orders whose cells disagree), else the rule, which for an
+	// import (no outside label yet) is the no-label default — THE. A name that
+	// stopped resolving since the preview (channel renamed / retired) refuses the
+	// commit rather than silently dropping what the file stated.
+	rules, err := loadChannelRules(s.repo)
+	if err != nil {
+		return nil, err
+	}
+	statedChannel := make(map[string]*uint, len(orderKeys))
+	for _, key := range orderKeys {
+		for _, row := range groups[key].items {
+			cell := strings.TrimSpace(row.ShippingChannel)
+			if cell == "" {
+				continue
+			}
+			c, reason := rules.explicitByName(cell)
+			if reason != "" {
+				return nil, apperr.Unprocessable(fmt.Sprintf(
+					"ORDER ID %s: %s (danh mục đổi sau lúc preview) — bấm Preview lại file", key, reason))
+			}
+			id := c.ID
+			statedChannel[key] = &id
+			break
+		}
 	}
 
 	// One SKU lookup for the whole file (the preview already validated rows, but
@@ -1164,6 +1334,7 @@ func (s *ImportService) Commit(actor Actor, jobID uint) (*models.ImportJob, erro
 			order.TrackingStatus = models.TrackingNone
 			order.ImportJobID = &job.ID
 			order.CreatedByID = actor.IDPtr()
+			order.ShippingChannelID, order.ShippingChannelExplicit = rules.resolve(statedChannel[key], "")
 			// "STT trong ngày" comes out of that day's reserved block, in file order.
 			order.OrderDate = groupDates[i]
 			order.DailySeq = nextSeq[groupDates[i]]

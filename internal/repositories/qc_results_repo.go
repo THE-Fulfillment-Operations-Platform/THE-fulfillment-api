@@ -32,6 +32,9 @@ type QCResultFilter struct {
 	// gửi" (true). The ship queue is exactly State=done + HandedOver=false; the
 	// journey screen is HandedOver=true. nil = don't care.
 	HandedOver *bool
+	// Channel: "Đơn vị gửi" (?channel=<id>|unknown) — the ship queue lists one
+	// forwarder's parcels at a time.
+	Channel ChannelFilter
 }
 
 // QCResultSummary counts the WHOLE filtered set, not just the page, so the totals
@@ -86,6 +89,7 @@ func (r *OrderRepository) qcResultBase(f QCResultFilter) *gorm.DB {
 	if f.DateTo != nil {
 		q = q.Where("orders.created_at <= ?", *f.DateTo)
 	}
+	q = f.Channel.apply(q)
 	if s := strings.ToLower(strings.TrimSpace(f.Search)); s != "" {
 		like := "%" + s + "%"
 		// One box searches the order AND its lines: staff type whichever code is on

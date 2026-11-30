@@ -41,10 +41,14 @@ func (s *OrderService) ExportItemsAsImportXLSX(actor Actor, f repositories.ItemF
 		}
 		return rows[i].LineNo < rows[j].LineNo
 	})
+	channels, err := s.repo.ShippingChannel.Names()
+	if err != nil {
+		return nil, "", apperr.Internal("could not load shipping channels").Wrap(err)
+	}
 	grid := make([][]string, 0, len(rows)+1)
 	grid = append(grid, orderImportTemplateHeaders)
 	for _, it := range rows {
-		grid = append(grid, importTemplateRow(&it))
+		grid = append(grid, importTemplateRow(&it, channels))
 	}
 	data, err := buildTemplateXLSX("Đơn hàng", grid, orderImportTemplateWidths)
 	if err != nil {
@@ -54,10 +58,17 @@ func (s *OrderService) ExportItemsAsImportXLSX(actor Actor, f repositories.ItemF
 }
 
 // importTemplateRow is one item in orderImportTemplateHeaders order.
-func importTemplateRow(it *models.OrderItem) []string {
+// "Dịch vụ gửi" carries the channel only when someone STATED it: a derived one
+// (THE for no label, GKE from the link host) is re-derived on import, and writing
+// it would turn it into a stated value on the recreated order.
+func importTemplateRow(it *models.OrderItem, channels map[uint]models.ShippingChannel) []string {
 	o := it.Order
 	if o == nil {
 		o = &models.Order{}
+	}
+	channel := ""
+	if o.ShippingChannelExplicit && o.ShippingChannelID != nil {
+		channel = channels[*o.ShippingChannelID].Name
 	}
 	qty := it.Quantity
 	if qty < 1 {
@@ -68,6 +79,6 @@ func importTemplateRow(it *models.OrderItem) []string {
 		o.ShippingAddress1, o.ShippingAddress2, o.ShippingCity, o.ShippingProvince, o.ShippingZip, o.ShippingCountry,
 		o.StoreOrderID, it.SKUCode, it.ImageCode, strconv.Itoa(qty),
 		it.DesignURL, it.BackDesignURL, it.MockupURL, it.EngraveText,
-		o.ShippingPhone, o.Note,
+		o.ShippingPhone, o.Note, channel,
 	}
 }

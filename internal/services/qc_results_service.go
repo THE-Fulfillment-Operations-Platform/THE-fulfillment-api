@@ -87,6 +87,9 @@ type QCResultOrder struct {
 	ReworkItems      int    `json:"rework_items"`
 	WaitingItems     int    `json:"waiting_items"`
 
+	// "Đơn vị gửi" of the order (internal screens only).
+	ChannelView
+
 	Items []QCResultItem `json:"items"`
 }
 
@@ -137,6 +140,10 @@ func (s *QCService) buildResultOrders(ids []uint) ([]QCResultOrder, error) {
 	if err != nil {
 		return nil, apperr.Internal("could not load QC records").Wrap(err)
 	}
+	channels, err := s.repo.ShippingChannel.Names()
+	if err != nil {
+		return nil, apperr.Internal("could not load shipping channels").Wrap(err)
+	}
 
 	byOrder := map[uint]*QCResultOrder{}
 	out := make([]QCResultOrder, 0, len(ids))
@@ -153,6 +160,7 @@ func (s *QCService) buildResultOrders(ids []uint) ([]QCResultOrder, error) {
 			CreatedAt: o.CreatedAt, Items: []QCResultItem{},
 			SellerStatus: o.SellerStatus, HandedOver: o.SellerStatus.HandedOver(),
 			TrackingNumber: o.TrackingNumber, ExternalLabelURL: o.ExternalLabelURL,
+			ChannelView: channelViewOf(channels, o.ShippingChannelID, o.ShippingChannelExplicit),
 		}
 		// NONE is our "nothing recorded" placeholder, not a shipment state — leave
 		// it out so the screen can tell "no parcel yet" from "waiting first scan".

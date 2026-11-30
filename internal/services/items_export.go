@@ -39,6 +39,7 @@ const (
 	itemsColLastStepAt = "Giờ khâu cuối (giờ VN)"
 	itemsColFiles      = "File SX"
 	itemsColTracking   = "Mã vận đơn"
+	itemsColChannel    = "Đơn vị gửi"
 	itemsColHandedOver = "Xuất kho (giờ VN)"
 	itemsColStoreDup   = "Trùng StoreOrderID"
 )
@@ -47,9 +48,19 @@ var itemsExportHeaders = []string{
 	itemsColCode, itemsColStoreOrder, itemsColSeller, itemsColSKU, itemsColProduct,
 	itemsColQty, itemsColMaterial, itemsColBatch, itemsColCreated, itemsColStatus,
 	itemsColLastStep, itemsColLastStepAt, itemsColFiles, itemsColTracking, itemsColHandedOver, itemsColStoreDup,
+	itemsColChannel,
 }
 
-var itemsExportWidths = []float64{18, 20, 20, 18, 34, 10, 14, 24, 18, 22, 12, 20, 10, 30, 18, 12}
+var itemsExportWidths = []float64{18, 20, 20, 18, 34, 10, 14, 24, 18, 22, 12, 20, 10, 30, 18, 12, 14}
+
+// itemsChannelText is the "Đơn vị gửi" cell: the channel's name; "Chưa rõ" for
+// an outside label nobody could place; blank only for an order with neither.
+func itemsChannelText(names map[uint]models.ShippingChannel, o *models.Order) string {
+	if o.ShippingChannelID == nil && strings.TrimSpace(o.ExternalLabelURL) == "" {
+		return ""
+	}
+	return channelLabel(names, o.ShippingChannelID)
+}
 
 var itemsInternalStatusLabel = map[models.InternalStatus]string{
 	models.StatusPending:  "Chờ xử lý",
@@ -301,14 +312,18 @@ func (s *OrderService) ItemsExportXLSX(f repositories.ItemFilter) ([]byte, strin
 	if err != nil {
 		return nil, "", apperr.Internal("could not load items for export").Wrap(err)
 	}
-	data, err := buildItemsExportXLSX(rows, orderHist, itemHist)
+	channels, err := s.repo.ShippingChannel.Names()
+	if err != nil {
+		return nil, "", apperr.Internal("could not load items for export").Wrap(err)
+	}
+	data, err := buildItemsExportXLSX(rows, orderHist, itemHist, channels)
 	if err != nil {
 		return nil, "", err
 	}
 	return data, "san-pham-" + time.Now().In(AppLocation()).Format("2006-01-02-1504") + ".xlsx", nil
 }
 
-func buildItemsExportXLSX(items []models.OrderItem, orderHist, itemHist map[uint][]models.StatusHistory) ([]byte, error) {
+func buildItemsExportXLSX(items []models.OrderItem, orderHist, itemHist map[uint][]models.StatusHistory, channels map[uint]models.ShippingChannel) ([]byte, error) {
 	const sheet = "Đơn hàng - Sản phẩm"
 	fail := func(err error) ([]byte, error) {
 		return nil, apperr.Internal("could not build items export").Wrap(err)
@@ -392,6 +407,7 @@ func buildItemsExportXLSX(items []models.OrderItem, orderHist, itemHist map[uint
 			o.TrackingNumber,
 			dateCell(o.HandedOverAt),
 			dup,
+			itemsChannelText(channels, o),
 		}
 		cell, _ := excelize.CoordinatesToCellName(1, i+2)
 		if err := f.SetSheetRow(sheet, cell, &values); err != nil {

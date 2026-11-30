@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"the-fulfillment/backend/internal/apperr"
+	"the-fulfillment/backend/internal/models"
 	"the-fulfillment/backend/internal/response"
 	"the-fulfillment/backend/internal/services"
 )
@@ -158,7 +159,12 @@ func (h *Handlers) SellerImportOrders(c *gin.Context) {
 // CSV). Shared by the ops import screen and the seller self-upload screen.
 // GET /api/orders/import/template.xlsx and /api/seller/orders/import/template.xlsx
 func (h *Handlers) DownloadOrderImportTemplate(c *gin.Context) {
-	data, filename, err := h.svc.Import.OrderImportTemplateXLSX()
+	download := h.svc.Import.OrderImportTemplateXLSX
+	if actor(c).Role == models.RoleSeller {
+		// The seller's copy has no "Dịch vụ gửi": the forwarder is the workshop's call.
+		download = h.svc.Import.SellerOrderImportTemplateXLSX
+	}
+	data, filename, err := download()
 	if err != nil {
 		response.Fail(c, err)
 		return

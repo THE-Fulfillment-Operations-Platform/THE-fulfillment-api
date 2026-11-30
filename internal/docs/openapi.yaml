@@ -295,6 +295,67 @@ paths:
         SKU cha còn SKU con thì không xoá được — xoá (hoặc chuyển) các SKU con
         trước, hoặc xoá cả cha lẫn toàn bộ con trong cùng một lần bulk-delete.
       responses: { '200': { description: OK } }
+  /api/shipping-channels:
+    get:
+      tags: [Master data]
+      summary: Danh mục "Đơn vị gửi" (THE, GKE…) — mọi tài khoản nội bộ đọc được
+      parameters:
+        - { name: with_counts, in: query, description: "Kèm order_count (số đơn còn sống đang dùng) — cho màn Cài đặt", schema: { type: boolean } }
+      responses: { '200': { description: "[{ id, name, color, domains[], is_default_no_label, is_active, sort_order, order_count }] — cả đơn vị đang ngừng dùng, theo sort_order" } }
+    post:
+      tags: [Master data]
+      summary: Thêm đơn vị gửi (quyền Master Data — Thao tác)
+      description: >-
+        name duy nhất không phân biệt hoa thường; color là một khoá trong bảng màu
+        cố định (blue, orange, green, violet, teal, amber, pink, slate); domains là
+        tên miền của link label để tự nhận (gkelogistics.com khớp cả
+        file.gkelogistics.com, không khớp evilgkelogistics.com); is_default_no_label
+        = đơn vị cho đơn không có label ngoài (luôn đúng một). Lưu xong, đơn chưa
+        có đơn vị (Chưa rõ) khớp tên miền mới được gán luôn — backfilled_orders.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                color: { type: string }
+                domains: { type: array, items: { type: string } }
+                is_default_no_label: { type: boolean }
+                is_active: { type: boolean }
+                sort_order: { type: integer }
+      responses: { '201': { description: "Đơn vị đã lưu + backfilled_orders" }, '409': { description: Trùng tên / tên miền đã thuộc đơn vị khác } }
+  /api/shipping-channels/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    put:
+      tags: [Master data]
+      summary: Sửa đơn vị gửi (chỉ gửi trường cần đổi)
+      description: >-
+        Mặc định cho đơn không có label chỉ CHUYỂN được (tick ở đơn vị khác), không
+        bỏ tick được; không ngừng dùng được đơn vị mặc định.
+      responses: { '200': { description: "Đơn vị đã lưu + backfilled_orders" }, '409': { description: Vi phạm luật mặc định / trùng tên } }
+    delete:
+      tags: [Master data]
+      summary: Xoá đơn vị gửi chưa đơn nào dùng (đang dùng thì 409 — bỏ tick Đang dùng thay vì xoá)
+      responses: { '200': { description: OK }, '409': { description: Đơn vị đang được đơn dùng / là mặc định } }
+  /api/orders/{id}/shipping-channel:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    put:
+      tags: [Orders]
+      summary: Chọn đơn vị gửi cho một đơn (màn Quét in label / chi tiết đơn)
+      description: >-
+        shipping_channel_id = chọn hẳn (explicit, không bị link label ghi đè);
+        auto=true = bỏ lựa chọn, để link label quyết định lại. Quyền: Chờ gửi hàng
+        — Thao tác hoặc Đơn hàng — Thao tác.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                shipping_channel_id: { type: integer }
+                auto: { type: boolean }
+      responses: { '200': { description: "{ order_id, shipping_channel_id, shipping_channel_name, shipping_channel_color, shipping_channel_explicit, channel_unknown }" } }
   /api/master-data/parents/import/preview:
     post:
       tags: [Catalog]
@@ -468,7 +529,7 @@ paths:
   /api/orders/tracking/import/template.xlsx:
     get:
       tags: [Tracking]
-      summary: File mẫu gắn mã vận đơn hàng loạt (2 cột OrderID, Mã vận đơn)
+      summary: File mẫu gắn mã vận đơn / label hàng loạt (OrderID, Mã vận đơn, Link label, Dịch vụ gửi)
       responses: { '200': { description: .xlsx attachment } }
   /api/orders/tracking/import:
     post:
@@ -478,7 +539,10 @@ paths:
         Đối chiếu từng dòng file với hệ thống. Cột OrderID nhận cả mã đơn shop
         lẫn mã nội bộ; dòng nào không chắc chắn (không tìm thấy, mã shop trùng
         nhiều đơn, hai mã vận đơn cho một đơn, một mã dán vào nhiều đơn, mã đã
-        gắn cho đơn khác) trở thành issue thay vì đoán. Gửi kèm
+        gắn cho đơn khác) trở thành issue thay vì đoán. Cột tuỳ chọn "Dịch vụ
+        gửi" = tên trong danh mục Đơn vị gửi (sai tên → issue BAD_CHANNEL; hai đơn
+        vị cho một đơn → CONFLICT); match có channel_action ASSIGN / OVERWRITE /
+        UNCHANGED như label_action. Gửi kèm
         handed_over_from/to (khoảng ngày xuất xưởng đang lọc) để nhận thêm
         scope_total/scope_missing — số đơn trong khoảng đó file chưa phủ.
       requestBody:
@@ -530,10 +594,12 @@ paths:
                   type: array
                   items:
                     type: object
-                    required: [order_id, tracking_number]
+                    required: [order_id]
                     properties:
                       order_id: { type: integer }
                       tracking_number: { type: string }
+                      label_url: { type: string }
+                      shipping_channel_id: { type: integer, description: "Chọn hẳn đơn vị gửi (từ cột Dịch vụ gửi)" }
       responses:
         '200': { description: "{ updated, failed: [{order_id, reason}] } — mỗi đơn đi qua đúng luồng PATCH tracking (audit + đăng ký 24hTrack)" }
   /api/orders/{id}/tracking/events:
@@ -621,6 +687,8 @@ paths:
             Trả kèm cờ production_files_ready trên từng dòng (cùng điều kiện với
             files=ready). Tắt mặc định vì là một câu lệnh nữa tới DB.
           schema: { type: boolean }
+        - { name: label, in: query, description: "yes = đơn đã có link label ngoài, no = chưa", schema: { type: string, enum: ["yes", "no"] } }
+        - { name: channel, in: query, description: "Đơn vị gửi: id của đơn vị, hoặc unknown = chưa rõ (đơn chưa có đơn vị). Cũng áp cho /api/items/export.xlsx, /api/orders/export/import-template.xlsx và /api/qc/results", schema: { type: string } }
       description: >-
         Mỗi dòng kèm `batch_items[]` (các phần sản xuất, gồm cả phần đã huỷ có
         `scrapped_at`); mỗi phần có `batch_id` (id nội bộ, để dựng link

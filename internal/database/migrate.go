@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"the-fulfillment/backend/internal/models"
+	"the-fulfillment/backend/internal/repositories"
 )
 
 // AutoMigrate creates/updates every table for the MVP. Order matters only for
@@ -30,6 +31,8 @@ func AutoMigrate(db *gorm.DB) error {
 		&models.ImportJob{},
 		&models.ImportError{},
 		&models.MasterImportJob{},
+		// "Đơn vị gửi" — before orders, which reference it
+		&models.ShippingChannel{},
 		// orders
 		&models.Order{},
 		&models.OrderWarranty{},
@@ -89,6 +92,98 @@ func AutoMigrate(db *gorm.DB) error {
 	}
 	if err := retireDesignStatus(db); err != nil {
 		return err
+	}
+	if err := ensureShippingChannelSchema(db); err != nil {
+		return err
+	}
+	if err := seedShippingChannels(db); err != nil {
+		return err
+	}
+	if err := backfillShippingChannels(db); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ensureShippingChannelSchema adds what struct tags cannot say about "Đơn vị
+// gửi": names unique case-insensitively among live channels, and at most one
+// live no-label default. Plain SQL both engines accept, so the sqlite tests get
+// the same guarantees. Idempotent. (The orders → shipping_channels foreign key
+// comes from the Order.ShippingChannel association, like fk_orders_seller.)
+func ensureShippingChannelSchema(db *gorm.DB) error {
+	stmts := []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS uniq_shipping_channels_name ON shipping_channels (LOWER(name)) WHERE deleted_at IS NULL`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uniq_shipping_channels_default ON shipping_channels (is_default_no_label) WHERE is_default_no_label = TRUE AND deleted_at IS NULL`,
+	}
+	for _, q := range stmts {
+		if err := db.Exec(q).Error; err != nil {
+			return fmt.Errorf("database: shipping channel index: %w", err)
+		}
+	}
+	return nil
+}
+
+// seedShippingChannels creates the two channels the workshop ships with today
+// (30/11/2026): THE — the default for orders without an outside label — and GKE,
+// recognised by its label host gkelogistics.com (1,242 of 1,244 links).
+//
+// Runs once, recorded in data_migrations: run on every boot it would re-create
+// "GKE" the day someone renames it "GKE Logistics". Even the first run only adds
+// a name nobody has yet (deleted rows included), and only makes THE the default
+// when no live channel is.
+func seedShippingChannels(db *gorm.DB) error {
+	const name = "2026-11-30-shipping-channels-seed"
+	var done int64
+	if err := db.Model(&models.DataMigration{}).Where("name = ?", name).Count(&done).Error; err != nil {
+		return fmt.Errorf("database: seed shipping channels: %w", err)
+	}
+	if done > 0 {
+		return nil
+	}
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var haveDefault int64
+		if err := tx.Model(&models.ShippingChannel{}).Where("is_default_no_label = ?", true).Count(&haveDefault).Error; err != nil {
+			return err
+		}
+		seeds := []models.ShippingChannel{
+			{Name: "THE", Color: "blue", Domains: models.DomainList{}, IsDefaultNoLabel: haveDefault == 0, IsActive: true, SortOrder: 10},
+			{Name: "GKE", Color: "orange", Domains: models.DomainList{"gkelogistics.com"}, IsActive: true, SortOrder: 20},
+		}
+		for i := range seeds {
+			var taken int64
+			if err := tx.Unscoped().Model(&models.ShippingChannel{}).
+				Where("LOWER(name) = ?", models.ChannelNameKey(seeds[i].Name)).Count(&taken).Error; err != nil {
+				return err
+			}
+			if taken > 0 {
+				continue
+			}
+			if err := tx.Select("name", "color", "domains", "is_default_no_label", "is_active", "sort_order", "created_at", "updated_at").
+				Create(&seeds[i]).Error; err != nil {
+				return err
+			}
+			log.Printf("database: seeded shipping channel %s", seeds[i].Name)
+		}
+		return tx.Create(&models.DataMigration{Name: name, AppliedAt: time.Now()}).Error
+	})
+	if err != nil {
+		return fmt.Errorf("database: seed shipping channels: %w", err)
+	}
+	return nil
+}
+
+// backfillShippingChannels gives existing orders their derived channel (see
+// repositories.BackfillShippingChannels). Runs on every boot on purpose: it is a
+// no-op once every order without an explicit choice has one, and it also picks
+// up orders a path forgot (the rule then still holds after the next deploy).
+func backfillShippingChannels(db *gorm.DB) error {
+	res, err := repositories.BackfillShippingChannels(db)
+	if err != nil {
+		return fmt.Errorf("database: backfill shipping channels: %w", err)
+	}
+	if res.NoLabel > 0 || res.ByHost > 0 {
+		log.Printf("database: shipping channels backfilled — %d no-label order(s) → default, %d labelled order(s) → by label host, %d labelled order(s) still unknown",
+			res.NoLabel, res.ByHost, res.Unknown)
 	}
 	return nil
 }

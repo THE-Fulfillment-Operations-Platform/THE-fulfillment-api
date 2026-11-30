@@ -233,6 +233,13 @@ func (s *OrderService) CreateWarranty(actor Actor, id uint, in CreateWarrantyInp
 			return err
 		}
 		parentID := parent.ID
+		// A re-ship is a new parcel with no outside label yet: its channel comes
+		// from the rule (THE), not from the parent's label.
+		rules, err := loadChannelRules(txRepo)
+		if err != nil {
+			return err
+		}
+		channelID, _ := rules.resolve(nil, "")
 		order := &models.Order{
 			InternalCode: fmt.Sprintf("TMP-BH-%d-%d", parent.ID, now.UnixNano()),
 			StoreOrderID: storeID, StoreOrderRef: storeID,
@@ -246,6 +253,7 @@ func (s *OrderService) CreateWarranty(actor Actor, id uint, in CreateWarrantyInp
 			TrackingStatus: models.TrackingNone,
 			OrderDate:      orderDate, DailySeq: daily, CreatedByID: actor.IDPtr(),
 			ParentOrderID: &parentID, RootOrderID: &root, WarrantySeq: seq,
+			ShippingChannelID: channelID,
 		}
 		addressChanged, err := applyWarrantyAddress(order, in.Address)
 		if err != nil {
