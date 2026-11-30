@@ -794,6 +794,10 @@ type ItemFilter struct {
 	// file SX"; "missing" = mọi sản phẩm PENDING còn lại. Giá trị khác = không lọc.
 	// Tự kèm điều kiện PENDING, nên gửi cùng hay không cùng status=PENDING đều như nhau.
 	Files string
+	// ExternalLabel lọc theo label ngoài (orders.external_label_url, link "Link
+	// label" của file import): "yes" = đơn đã up label, "no" = chưa. Giá trị khác =
+	// không lọc. Anh Kiên 30/11: "lọc được đơn nào mà A đã up label chưa".
+	ExternalLabel string
 	// WithFilesReady điền OrderItem.ProductionFilesReady cho các dòng của trang (1
 	// câu lệnh nữa tới DB). Chỉ màn Đơn hàng/Sản phẩm bật (?with_files=1).
 	WithFilesReady bool
@@ -1266,6 +1270,12 @@ func (r *OrderItemRepository) baseQuery(f ItemFilter) *gorm.DB {
 		q = q.Where("order_items.internal_status = ?", models.StatusPending).Where(itemFilesReadyCond)
 	case "missing":
 		q = q.Where("order_items.internal_status = ?", models.StatusPending).Where("NOT (" + itemFilesReadyCond + ")")
+	}
+	switch f.ExternalLabel {
+	case "yes":
+		q = q.Where("COALESCE(TRIM(orders.external_label_url), '') <> ''")
+	case "no":
+		q = q.Where("COALESCE(TRIM(orders.external_label_url), '') = ''")
 	}
 	if f.Packed {
 		// Nhóm hiện chip "Đã đóng gói": đơn PACKED, đã duyệt, chưa huỷ.

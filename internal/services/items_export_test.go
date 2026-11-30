@@ -143,3 +143,43 @@ func TestItemLastStep(t *testing.T) {
 		}
 	}
 }
+
+// ?label=yes|no (anh Kiên 30/11): đơn đã / chưa up label ngoài. Link toàn dấu
+// cách tính là chưa up.
+func TestItemsFilter_ExternalLabel(t *testing.T) {
+	fx := newJourneyFixture(t)
+	if err := fx.db.AutoMigrate(&models.SKU{}, &models.SKUMaterial{}, &models.BatchLink{}, &models.BatchItem{}, &models.Batch{}, &models.Material{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	withLabel := fx.seed(t, journeySeed{code: "200001", store: "L-1", status: models.SellerStatusProduction, qty: []int{1, 1}})
+	blank := fx.seed(t, journeySeed{code: "200002", store: "L-2", status: models.SellerStatusProduction, qty: []int{1}})
+	fx.seed(t, journeySeed{code: "200003", store: "L-3", status: models.SellerStatusProduction, qty: []int{1}})
+	if err := fx.db.Model(withLabel).Update("external_label_url", "https://example.com/l.pdf").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.db.Model(blank).Update("external_label_url", "   ").Error; err != nil {
+		t.Fatal(err)
+	}
+	codes := func(label string) map[string]bool {
+		t.Helper()
+		data, _, err := fx.svc.ItemsExportXLSX(repositories.ItemFilter{ExternalLabel: label})
+		if err != nil {
+			t.Fatalf("export label=%q: %v", label, err)
+		}
+		_, _, rows := readJourneyExport(t, data)
+		out := map[string]bool{}
+		for _, r := range rows[1:] {
+			out[r[0]] = true
+		}
+		return out
+	}
+	if got := codes("yes"); len(got) != 2 || !got["200001_1"] || !got["200001_2"] {
+		t.Fatalf("label=yes = %v, want both lines of 200001", got)
+	}
+	if got := codes("no"); len(got) != 2 || !got["200002_1"] || !got["200003_1"] {
+		t.Fatalf("label=no = %v, want 200002_1 + 200003_1", got)
+	}
+	if got := codes(""); len(got) != 4 {
+		t.Fatalf("no filter = %v, want all 4 lines", got)
+	}
+}

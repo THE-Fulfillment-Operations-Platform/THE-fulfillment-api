@@ -241,7 +241,9 @@ func itemFilterFrom(c *gin.Context) repositories.ItemFilter {
 		Packed:           c.Query("packed") == "1" || c.Query("packed") == "true",
 		// ?files=ready|missing — tách "Chờ xử lý" theo đã có file SX hay chưa (màn
 		// Đơn hàng/Sản phẩm, cùng nghĩa với ?files= của màn Batch).
-		Files:            itemFilesFilter(c.Query("files")),
+		Files: itemFilesFilter(c.Query("files")),
+		// ?label=yes|no — đơn đã / chưa up label ngoài (link label của file import).
+		ExternalLabel:    itemLabelFilter(c.Query("label")),
 		DesignStatus:     c.Query("design_status"),
 		ReviewStatus:     reviewStatus,
 		IncludeCancelled: includeCancelled,
@@ -613,6 +615,14 @@ func warrantyFilter(v string) string {
 
 // itemFilesFilter whitelists ?files= for the item list: ready | missing.
 // Anything else means "no filter".
+func itemLabelFilter(v string) string {
+	switch v {
+	case "yes", "no":
+		return v
+	}
+	return ""
+}
+
 func itemFilesFilter(v string) string {
 	switch v {
 	case "ready", "missing":
