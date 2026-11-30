@@ -1402,6 +1402,31 @@ func (r *OrderItemRepository) ListAll(f ItemFilter) ([]models.OrderItem, error) 
 	return rows, err
 }
 
+// ListForExport returns every item matching f (no paging) for the Excel export,
+// with what the file shows: order + seller, SKU (product name) and batch parts with
+// their batch and material. When more than limit rows match it loads nothing and
+// returns just the total, so an open-ended filter cannot build a huge result.
+func (r *OrderItemRepository) ListForExport(f ItemFilter, limit int) ([]models.OrderItem, int64, error) {
+	var total int64
+	if err := r.baseQuery(f).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if total > int64(limit) {
+		return nil, total, nil
+	}
+	var rows []models.OrderItem
+	err := r.baseQuery(f).
+		Preload("Order").
+		Preload("Order.Seller").
+		Preload("SKU").
+		Preload("BatchItems", func(db *gorm.DB) *gorm.DB {
+			return db.Joins("Batch").Joins("Material")
+		}).
+		Order(itemOrderClause(f.SortBy, f.SortDir)).
+		Find(&rows).Error
+	return rows, total, err
+}
+
 // SetProductionFileForBatch stamps one production-file column (print_file_url or
 // cut_file_url) onto every item scheduled into the given batch, in one statement.
 // It is how a batch-level print/cut link fans out to the per-item columns that the

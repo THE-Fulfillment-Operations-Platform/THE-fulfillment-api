@@ -383,6 +383,7 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 	items := authd.Group("/items")
 	{
 		items.GET("", itemRead, h.ListItems)
+		items.GET("/export.xlsx", itemRead, h.ExportItemsXLSX)
 		items.GET("/:id", itemRead, h.GetItem)
 		items.PATCH("/:id/design", perm(manage(models.FeatDesign), manage(models.FeatReview)), h.UpdateItemDesign)
 	}

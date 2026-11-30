@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -279,6 +280,18 @@ func (h *Handlers) ListItems(c *gin.Context) {
 		return
 	}
 	response.List(c, rows, metaFor(f.Page, total))
+}
+
+// ExportItemsXLSX streams every item matching the orders screen's filters (same
+// query params as GET /api/items, no paging) as .xlsx. GET /api/items/export.xlsx
+func (h *Handlers) ExportItemsXLSX(c *gin.Context) {
+	data, filename, err := h.svc.Order.ItemsExportXLSX(itemFilterFrom(c))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+	c.Data(http.StatusOK, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data)
 }
 
 // GetItem returns a single item. GET /api/items/:id
