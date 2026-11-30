@@ -36,7 +36,8 @@ func TestItemsExport_HeadersAndHandedOverDateCell(t *testing.T) {
 		t.Fatalf("want header + 2 rows, got %d", len(rows))
 	}
 	want := []string{"Mã sản phẩm", "Mã đơn shop", "Seller", "SKU", "Sản phẩm", "Số lượng", "NVL",
-		"Batch", "Ngày tạo (giờ VN)", "Trạng thái", "File SX", "Mã vận đơn", "Xuất kho (giờ VN)"}
+		"Batch", "Ngày tạo (giờ VN)", "Trạng thái", "Khâu cuối", "Giờ khâu cuối (giờ VN)", "File SX", "Mã vận đơn",
+		"Xuất kho (giờ VN)"}
 	if !reflect.DeepEqual(rows[0][:len(want)], want) {
 		t.Fatalf("headers = %v\nwant     %v", rows[0], want)
 	}
@@ -64,6 +65,23 @@ func TestItemsExport_HeadersAndHandedOverDateCell(t *testing.T) {
 	if v, _ := f.GetCellValue(sheet, handedCol+itoa(r2)); v != "" {
 		t.Fatalf("Xuất kho of an order still in the workshop = %q, want empty", v)
 	}
+	// Khâu cuối: the handed-over order reads "Xuất kho" at its handed_over_at (no
+	// history row in this fixture); the order still in the workshop, approved and
+	// not batched, reads "Đã duyệt" with a blank time (no history to tell).
+	stepCol := colIndex(t, h, "Khâu cuối")
+	stepAtCol, _ := excelize.ColumnNumberToName(colIndex(t, h, "Giờ khâu cuối (giờ VN)") + 1)
+	if rows[r1-1][stepCol] != "Xuất kho" {
+		t.Fatalf("Khâu cuối = %q, want Xuất kho", rows[r1-1][stepCol])
+	}
+	if v, _ := f.GetCellValue(sheet, stepAtCol+itoa(r1)); v != "20/11/2026 14:05" {
+		t.Fatalf("Giờ khâu cuối = %q, want 20/11/2026 14:05", v)
+	}
+	if rows[r2-1][stepCol] != "Đã duyệt" {
+		t.Fatalf("Khâu cuối (in workshop) = %q, want Đã duyệt", rows[r2-1][stepCol])
+	}
+	if v, _ := f.GetCellValue(sheet, stepAtCol+itoa(r2)); v != "" {
+		t.Fatalf("Giờ khâu cuối without history = %q, want empty", v)
+	}
 	// Long tracking number survives as text.
 	tc := colIndex(t, h, "Mã vận đơn")
 	if rows[r1-1][tc] != "9400111899223197428490" {
@@ -75,5 +93,53 @@ func TestItemsExport_EmptyAndCap(t *testing.T) {
 	fx := newJourneyFixture(t)
 	if _, _, err := fx.svc.ItemsExportXLSX(repositories.ItemFilter{}); err == nil {
 		t.Fatalf("empty result must be a friendly error, not an empty file")
+	}
+}
+
+// itemLastStep: the furthest stepper stage the product finished, at the FIRST
+// time it got there (anh Kiên 30/11).
+func TestItemLastStep(t *testing.T) {
+	at := func(h, m int) time.Time { return time.Date(2026, 11, 30, h, m, 0, 0, time.UTC) }
+	hist := func(to string, ts time.Time) models.StatusHistory {
+		return models.StatusHistory{Base: models.Base{CreatedAt: ts}, ToStatus: to}
+	}
+	approved := &models.Order{Base: models.Base{CreatedAt: at(1, 0)}, ReviewStatus: models.ReviewApproved,
+		SellerStatus: models.SellerStatusProduction}
+	orderHist := []models.StatusHistory{hist(string(models.ReviewApproved), at(1, 5))}
+	prod := []models.StatusHistory{
+		hist(string(models.StatusPrinted), at(2, 0)),
+		hist(string(models.StatusCut), at(3, 0)),
+		hist(string(models.StatusQCPassed), at(4, 0)),
+		hist(string(models.StatusCut), at(4, 30)), // QC fail → back to cut
+		hist(string(models.StatusQCPassed), at(5, 0)),
+	}
+	handedAt := at(9, 0)
+	cases := []struct {
+		name      string
+		it        models.OrderItem
+		oh, ih    []models.StatusHistory
+		wantLabel string
+		wantAt    *time.Time
+	}{
+		{"qc uses the first QC", models.OrderItem{Order: approved, InternalStatus: models.StatusQCPassed}, orderHist, prod, "Đã QC", ptrTime(at(4, 0))},
+		{"sent back to cut", models.OrderItem{Order: approved, InternalStatus: models.StatusCut}, orderHist, prod[:4], "Đã cắt", ptrTime(at(3, 0))},
+		{"printed", models.OrderItem{Order: approved, InternalStatus: models.StatusPrinted}, orderHist, prod[:1], "Đã in", ptrTime(at(2, 0))},
+		{"cut without history", models.OrderItem{Order: approved, InternalStatus: models.StatusCut}, orderHist, nil, "Đã cắt", nil},
+		{"batched", models.OrderItem{Order: approved, InternalStatus: models.StatusPending, BatchItems: []models.BatchItem{
+			{Base: models.Base{CreatedAt: at(1, 40)}}, {Base: models.Base{CreatedAt: at(1, 30)}}}}, orderHist, nil, "Batch", ptrTime(at(1, 30))},
+		{"approved only", models.OrderItem{Order: approved, InternalStatus: models.StatusPending}, orderHist, nil, "Đã duyệt", ptrTime(at(1, 5))},
+		{"pending review", models.OrderItem{Order: &models.Order{Base: models.Base{CreatedAt: at(0, 30)}, ReviewStatus: models.ReviewPending}}, nil, nil, "Nhập đơn", ptrTime(at(0, 30))},
+		{"handed off from history", models.OrderItem{Order: &models.Order{ReviewStatus: models.ReviewApproved, SellerStatus: models.SellerStatusShipped, HandedOverAt: &handedAt},
+			InternalStatus: models.StatusQCPassed}, []models.StatusHistory{hist(string(models.SellerStatusHandedOff), at(8, 0))}, prod, "Xuất kho", ptrTime(at(8, 0))},
+		{"handed off without history", models.OrderItem{Order: &models.Order{ReviewStatus: models.ReviewApproved, SellerStatus: models.SellerStatusHandedOff, HandedOverAt: &handedAt}}, nil, nil, "Xuất kho", &handedAt},
+	}
+	for _, c := range cases {
+		label, got := itemLastStep(&c.it, c.oh, c.ih)
+		if label != c.wantLabel {
+			t.Errorf("%s: label = %q, want %q", c.name, label, c.wantLabel)
+		}
+		if (got == nil) != (c.wantAt == nil) || (got != nil && !got.Equal(*c.wantAt)) {
+			t.Errorf("%s: at = %v, want %v", c.name, got, c.wantAt)
+		}
 	}
 }

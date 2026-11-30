@@ -35,6 +35,8 @@ const (
 	itemsColBatch      = "Batch"
 	itemsColCreated    = "Ngày tạo (giờ VN)"
 	itemsColStatus     = "Trạng thái"
+	itemsColLastStep   = "Khâu cuối"
+	itemsColLastStepAt = "Giờ khâu cuối (giờ VN)"
 	itemsColFiles      = "File SX"
 	itemsColTracking   = "Mã vận đơn"
 	itemsColHandedOver = "Xuất kho (giờ VN)"
@@ -44,10 +46,10 @@ const (
 var itemsExportHeaders = []string{
 	itemsColCode, itemsColStoreOrder, itemsColSeller, itemsColSKU, itemsColProduct,
 	itemsColQty, itemsColMaterial, itemsColBatch, itemsColCreated, itemsColStatus,
-	itemsColFiles, itemsColTracking, itemsColHandedOver, itemsColStoreDup,
+	itemsColLastStep, itemsColLastStepAt, itemsColFiles, itemsColTracking, itemsColHandedOver, itemsColStoreDup,
 }
 
-var itemsExportWidths = []float64{18, 20, 20, 18, 34, 10, 14, 24, 18, 22, 10, 30, 18, 12}
+var itemsExportWidths = []float64{18, 20, 20, 18, 34, 10, 14, 24, 18, 22, 12, 20, 10, 30, 18, 12}
 
 var itemsInternalStatusLabel = map[models.InternalStatus]string{
 	models.StatusPending:  "Chờ xử lý",
@@ -164,6 +166,107 @@ func itemsBatchText(it *models.OrderItem) string {
 	return strings.Join(labels, ", ")
 }
 
+// itemsStepLabel is the wording of the order screen's progress stepper
+// (pages/orders/[id].vue timeline), so the file reads like the screen.
+var itemsStepLabel = map[string]string{
+	StepImport:   "Nhập đơn",
+	StepApproved: "Đã duyệt",
+	StepBatched:  "Batch",
+	StepPrinted:  "Đã in",
+	StepCut:      "Đã cắt",
+	StepQCPassed: "Đã QC",
+	StepHandoff:  "Xuất kho",
+}
+
+// itemLastStep answers "which is the furthest stage of the stepper this product
+// has finished, and when" — anh Kiên 30/11: "thời gian cuối cùng của khâu cuối
+// cùng, vd QC là thời gian nào". Same rules as OrderTimeline, judged on this one
+// product instead of the whole order:
+//
+//   - a stage is finished exactly when the stepper ticks it (Xuất kho: the order
+//     is handed over; in / cắt / QC: the product's current status is at or past
+//     it; Batch: it has a batch part; Đã duyệt: the order is APPROVED);
+//   - its time is the FIRST time it got there (a QC fail sent back does not move
+//     it), from the status history; Batch = its first batch part; Xuất kho = the
+//     order's first HANDED_OFF, else handed_over_at; Nhập đơn = order created_at.
+//
+// orderHist / itemHist are the order's and the product's history, oldest first.
+// at is nil when the stage is finished but the history that would tell is missing
+// (old data) — the stage still shows, the time stays blank rather than guessed.
+func itemLastStep(it *models.OrderItem, orderHist, itemHist []models.StatusHistory) (string, *time.Time) {
+	o := it.Order
+	if o == nil {
+		o = &models.Order{}
+	}
+	firstOrder := func(to string) *time.Time {
+		for i := range orderHist {
+			if orderHist[i].ToStatus == to {
+				return ptrTime(orderHist[i].CreatedAt)
+			}
+		}
+		return nil
+	}
+	reached := func(st models.InternalStatus) *time.Time {
+		if h := firstReached(itemHist, st); h != nil {
+			return ptrTime(h.CreatedAt)
+		}
+		return nil
+	}
+	rank := it.InternalStatus.Rank()
+	switch {
+	case o.SellerStatus.HandedOver():
+		at := firstOrder(string(models.SellerStatusHandedOff))
+		if at == nil {
+			at = o.HandedOverAt
+		}
+		return itemsStepLabel[StepHandoff], at
+	case rank >= models.StatusQCPassed.Rank():
+		return itemsStepLabel[StepQCPassed], reached(models.StatusQCPassed)
+	case rank >= models.StatusCut.Rank():
+		return itemsStepLabel[StepCut], reached(models.StatusCut)
+	case rank >= models.StatusPrinted.Rank():
+		return itemsStepLabel[StepPrinted], reached(models.StatusPrinted)
+	case len(it.BatchItems) > 0:
+		var first *time.Time
+		for i := range it.BatchItems {
+			if c := it.BatchItems[i].CreatedAt; !c.IsZero() && (first == nil || c.Before(*first)) {
+				first = ptrTime(c)
+			}
+		}
+		return itemsStepLabel[StepBatched], first
+	case o.ReviewStatus == models.ReviewApproved:
+		return itemsStepLabel[StepApproved], firstOrder(string(models.ReviewApproved))
+	default:
+		if o.CreatedAt.IsZero() {
+			return itemsStepLabel[StepImport], nil
+		}
+		return itemsStepLabel[StepImport], ptrTime(o.CreatedAt)
+	}
+}
+
+// itemsHistories loads, in two indexed reads, the status history of every
+// exported product and of their orders (oldest first, grouped by entity).
+func itemsHistories(repo *repositories.Repositories, items []models.OrderItem) (orders, products map[uint][]models.StatusHistory, err error) {
+	seen := map[uint]bool{}
+	var orderIDs, itemIDs []uint
+	for i := range items {
+		itemIDs = append(itemIDs, items[i].ID)
+		if id := items[i].OrderID; id != 0 && !seen[id] {
+			seen[id] = true
+			orderIDs = append(orderIDs, id)
+		}
+	}
+	oh, err := repo.Status.ListByEntities(models.EntityOrder, orderIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	ih, err := repo.Status.ListByEntities(models.EntityOrderItem, itemIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	return historyByEntity(oh), historyByEntity(ih), nil
+}
+
 // ItemsExportXLSX renders every item matching f (the orders screen's filters) into
 // a spreadsheet. f.Page is ignored; sort follows the screen.
 func (s *OrderService) ItemsExportXLSX(f repositories.ItemFilter) ([]byte, string, error) {
@@ -194,14 +297,18 @@ func (s *OrderService) ItemsExportXLSX(f repositories.ItemFilter) ([]byte, strin
 	if err := annotateProductionFilesReady(s.repo, rows); err != nil {
 		return nil, "", apperr.Internal("could not load items for export").Wrap(err)
 	}
-	data, err := buildItemsExportXLSX(rows)
+	orderHist, itemHist, err := itemsHistories(s.repo, rows)
+	if err != nil {
+		return nil, "", apperr.Internal("could not load items for export").Wrap(err)
+	}
+	data, err := buildItemsExportXLSX(rows, orderHist, itemHist)
 	if err != nil {
 		return nil, "", err
 	}
 	return data, "san-pham-" + time.Now().In(AppLocation()).Format("2006-01-02-1504") + ".xlsx", nil
 }
 
-func buildItemsExportXLSX(items []models.OrderItem) ([]byte, error) {
+func buildItemsExportXLSX(items []models.OrderItem, orderHist, itemHist map[uint][]models.StatusHistory) ([]byte, error) {
 	const sheet = "Đơn hàng - Sản phẩm"
 	fail := func(err error) ([]byte, error) {
 		return nil, apperr.Internal("could not build items export").Wrap(err)
@@ -267,6 +374,7 @@ func buildItemsExportXLSX(items []models.OrderItem) ([]byte, error) {
 			dup = "Có"
 		}
 		created := o.CreatedAt
+		lastStep, lastAt := itemLastStep(it, orderHist[it.OrderID], itemHist[it.ID])
 		values := []interface{}{
 			it.InternalCode,
 			storeOrder,
@@ -278,6 +386,8 @@ func buildItemsExportXLSX(items []models.OrderItem) ([]byte, error) {
 			itemsBatchText(it),
 			dateCell(&created),
 			itemsStatusLabel(it),
+			lastStep,
+			dateCell(lastAt),
 			itemsFilesLabel(it),
 			o.TrackingNumber,
 			dateCell(o.HandedOverAt),
@@ -294,7 +404,7 @@ func buildItemsExportXLSX(items []models.OrderItem) ([]byte, error) {
 	if err != nil {
 		return fail(err)
 	}
-	for _, h := range []string{itemsColCreated, itemsColHandedOver} {
+	for _, h := range []string{itemsColCreated, itemsColLastStepAt, itemsColHandedOver} {
 		c := colName(h)
 		if err := f.SetCellStyle(sheet, c+"2", c+itoa(lastRow), dateStyle); err != nil {
 			return fail(err)
