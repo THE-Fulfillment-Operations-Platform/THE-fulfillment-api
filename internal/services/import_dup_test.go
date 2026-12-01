@@ -45,8 +45,8 @@ func newImportDB(t *testing.T) *gorm.DB {
 	if err := db.Create(&models.SKUMaterial{SKUID: sku.ID, MaterialID: mat.ID, QuantityPerUnit: 1}).Error; err != nil {
 		t.Fatalf("seed sku-material: %v", err)
 	}
-	// "Dịch vụ gửi" is required on workshop imports (01/12/2026): the channel the
-	// start-up migration seeds in production, so row() can name it.
+	// The default channel the start-up migration seeds in production: a blank
+	// "Dịch vụ gửi" lands on it.
 	if err := db.Create(&models.ShippingChannel{Name: "THE", Color: "blue", Domains: models.DomainList{},
 		IsDefaultNoLabel: true, IsActive: true, SortOrder: 10}).Error; err != nil {
 		t.Fatalf("seed shipping channel: %v", err)
@@ -66,7 +66,6 @@ func row(storeOrderID, imageCode string) ImportRow {
 		FrontDesign:  "https://example.com/design/" + imageCode + ".png",
 		Mockup:       "https://example.com/" + imageCode + ".png",
 		ShippingName: "Jane Doe", ShippingAddress1: "1 Main St", ShippingCountry: "US",
-		ShippingChannel: "THE", // required on workshop imports
 	}
 }
 

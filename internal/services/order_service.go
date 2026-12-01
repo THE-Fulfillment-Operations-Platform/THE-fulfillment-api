@@ -514,7 +514,7 @@ type DirectOrderInput struct {
 	Note             string            `json:"note"`
 	Items            []DirectItemInput `json:"items" binding:"required,min=1"`
 	// ShippingChannelID states the order's "Đơn vị gửi" (optional; nil = the
-	// rule decides, i.e. the no-label default THE).
+	// default, THE).
 	ShippingChannelID *uint `json:"shipping_channel_id"`
 }
 
@@ -537,7 +537,7 @@ func (s *OrderService) CreateOrderDirect(actor Actor, in DirectOrderInput) (*mod
 	if in.ShippingChannelID != nil && rules.activeByID(*in.ShippingChannelID) == nil {
 		return nil, apperr.Unprocessable("Đơn vị gửi không có hoặc đang ngừng dùng")
 	}
-	channelID, channelExplicit := rules.resolve(in.ShippingChannelID, "")
+	channelID, channelExplicit := rules.resolve(in.ShippingChannelID)
 
 	var order *models.Order
 	err = s.repo.DB.Transaction(func(tx *gorm.DB) error {

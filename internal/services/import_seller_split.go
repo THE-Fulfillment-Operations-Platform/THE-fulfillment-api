@@ -125,9 +125,6 @@ func (s *ImportService) PreviewBySellerColumn(actor Actor, source, filename stri
 	if err := checkImportShape(rows, hdr); err != nil {
 		return nil, err
 	}
-	if err := checkChannelColumn(actor, rows, hdr); err != nil {
-		return nil, err
-	}
 	// Without the column every row would come back "no Seller ID" — one fact
 	// about the file, said once.
 	if !hdr.Has(fSellerRef) && !anySellerRef(rows) {

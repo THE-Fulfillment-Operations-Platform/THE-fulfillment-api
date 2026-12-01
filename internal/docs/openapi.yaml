@@ -308,10 +308,11 @@ paths:
       description: >-
         name duy nhất không phân biệt hoa thường; color là một khoá trong bảng màu
         cố định (blue, orange, green, violet, teal, amber, pink, slate); domains là
-        tên miền của link label để tự nhận (gkelogistics.com khớp cả
-        file.gkelogistics.com, không khớp evilgkelogistics.com); is_default_no_label
-        = đơn vị cho đơn không có label ngoài (luôn đúng một). Lưu xong, đơn chưa
-        có đơn vị (Chưa rõ) khớp tên miền mới được gán luôn — backfilled_orders.
+        tên miền link label của hãng — CHỈ dùng để kiểm tra link có đúng hãng
+        (gkelogistics.com khớp cả file.gkelogistics.com, không khớp
+        evilgkelogistics.com), không bao giờ tự gán đơn vị cho đơn;
+        is_default_no_label = đơn vị mặc định khi Dịch vụ gửi để trống (THE, luôn
+        đúng một), không bao giờ đi kèm link label.
       requestBody:
         content:
           application/json:
@@ -324,7 +325,7 @@ paths:
                 is_default_no_label: { type: boolean }
                 is_active: { type: boolean }
                 sort_order: { type: integer }
-      responses: { '201': { description: "Đơn vị đã lưu + backfilled_orders" }, '409': { description: Trùng tên / tên miền đã thuộc đơn vị khác } }
+      responses: { '201': { description: "Đơn vị đã lưu" }, '409': { description: Trùng tên / tên miền đã thuộc đơn vị khác } }
   /api/shipping-channels/{id}:
     parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
     put:
@@ -333,7 +334,7 @@ paths:
       description: >-
         Mặc định cho đơn không có label chỉ CHUYỂN được (tick ở đơn vị khác), không
         bỏ tick được; không ngừng dùng được đơn vị mặc định.
-      responses: { '200': { description: "Đơn vị đã lưu + backfilled_orders" }, '409': { description: Vi phạm luật mặc định / trùng tên } }
+      responses: { '200': { description: "Đơn vị đã lưu" }, '409': { description: Vi phạm luật mặc định / trùng tên } }
     delete:
       tags: [Master data]
       summary: Xoá đơn vị gửi chưa đơn nào dùng (đang dùng thì 409 — bỏ tick Đang dùng thay vì xoá)
@@ -344,17 +345,18 @@ paths:
       tags: [Orders]
       summary: Chọn đơn vị gửi cho một đơn (màn Quét in label / chi tiết đơn)
       description: >-
-        shipping_channel_id = chọn hẳn (explicit, không bị link label ghi đè);
-        auto=true = bỏ lựa chọn, để link label quyết định lại. Quyền: Chờ gửi hàng
-        — Thao tác hoặc Đơn hàng — Thao tác.
+        shipping_channel_id (bắt buộc, đơn vị đang dùng). Phải khớp link label của
+        đơn: đơn có link không chọn được đơn vị mặc định (THE), và link thuộc tên
+        miền của hãng X thì phải chọn X — sai thì 422 CHANNEL_LINK_MISMATCH. Quyền:
+        Chờ gửi hàng — Thao tác hoặc Đơn hàng — Thao tác.
       requestBody:
         content:
           application/json:
             schema:
               type: object
+              required: [shipping_channel_id]
               properties:
                 shipping_channel_id: { type: integer }
-                auto: { type: boolean }
       responses: { '200': { description: "{ order_id, shipping_channel_id, shipping_channel_name, shipping_channel_color, shipping_channel_explicit, channel_unknown }" } }
   /api/master-data/parents/import/preview:
     post:
@@ -411,11 +413,12 @@ paths:
         trả `sellers[]`, mỗi seller một `import_job_id`, commit từng job qua
         /api/orders/import/commit. Dòng không khớp seller nào nằm trong `errors`
         (SELLER_MISSING / SELLER_UNKNOWN / SELLER_AMBIGUOUS) và không thuộc job nào.
-        Cột "Dịch vụ gửi" BẮT BUỘC (từ 01/12/2026, mọi lần import của xưởng; seller
-        tự tải lên thì bỏ qua cột này): file không có cột → 400 cả file; đơn không
-        dòng nào ghi → lỗi CHANNEL_MISSING cả đơn; tên lạ / ngừng dùng / các dòng
-        ghi khác nhau → CHANNEL_UNKNOWN / CHANNEL_INACTIVE / CHANNEL_CONFLICT.
-        Giá trị từ file là đơn vị chọn hẳn (explicit).
+        Hai cột tuỳ chọn của xưởng (seller tự tải lên thì bỏ qua, có cảnh báo
+        COL_WORKSHOP_ONLY): "Dịch vụ gửi" — để trống = đơn vị mặc định (THE), có ghi
+        thì phải đúng tên (CHANNEL_UNKNOWN / CHANNEL_INACTIVE / CHANNEL_CONFLICT);
+        "Link label" — http(s) (LABEL_INVALID / LABEL_CONFLICT). Link label không bao
+        giờ quyết định đơn vị: đơn có link mà Dịch vụ gửi là THE (trống hoặc ghi),
+        hoặc link thuộc tên miền hãng khác → CHANNEL_LINK_MISMATCH cả đơn.
       requestBody:
         content:
           application/json:
@@ -547,7 +550,9 @@ paths:
         gắn cho đơn khác) trở thành issue thay vì đoán. Cột tuỳ chọn "Dịch vụ
         gửi" = tên trong danh mục Đơn vị gửi (sai tên → issue BAD_CHANNEL; hai đơn
         vị cho một đơn → CONFLICT); match có channel_action ASSIGN / OVERWRITE /
-        UNCHANGED như label_action. Gửi kèm
+        UNCHANGED như label_action. Link label không đổi đơn vị gửi: gắn link cho
+        đơn đang đi THE phải kèm Dịch vụ gửi hãng khác, link thuộc tên miền hãng
+        khác với đơn vị của đơn → issue CHANNEL_LINK_MISMATCH. Gửi kèm
         handed_over_from/to (khoảng ngày xuất xưởng đang lọc) để nhận thêm
         scope_total/scope_missing — số đơn trong khoảng đó file chưa phủ.
       requestBody:

@@ -125,7 +125,7 @@ func ensureShippingChannelSchema(db *gorm.DB) error {
 
 // seedShippingChannels creates the two channels the workshop ships with today
 // (30/11/2026): THE — the default for orders without an outside label — and GKE,
-// recognised by its label host gkelogistics.com (1,242 of 1,244 links).
+// whose labels live on gkelogistics.com (1,242 of 1,244 links).
 //
 // Runs once, recorded in data_migrations: run on every boot it would re-create
 // "GKE" the day someone renames it "GKE Logistics". Even the first run only adds
@@ -172,18 +172,19 @@ func seedShippingChannels(db *gorm.DB) error {
 	return nil
 }
 
-// backfillShippingChannels gives existing orders their derived channel (see
-// repositories.BackfillShippingChannels). Runs on every boot on purpose: it is a
-// no-op once every order without an explicit choice has one, and it also picks
-// up orders a path forgot (the rule then still holds after the next deploy).
+// backfillShippingChannels gives unlabelled orders without a channel the default
+// one (see repositories.BackfillShippingChannels). Runs on every boot on
+// purpose: it is a no-op once they all have one, and it also picks up orders a
+// path forgot. It never derives a channel from a label link and never touches a
+// stored value (01/12/2026).
 func backfillShippingChannels(db *gorm.DB) error {
 	res, err := repositories.BackfillShippingChannels(db)
 	if err != nil {
 		return fmt.Errorf("database: backfill shipping channels: %w", err)
 	}
-	if res.NoLabel > 0 || res.ByHost > 0 {
-		log.Printf("database: shipping channels backfilled — %d no-label order(s) → default, %d labelled order(s) → by label host, %d labelled order(s) still unknown",
-			res.NoLabel, res.ByHost, res.Unknown)
+	if res.NoLabel > 0 {
+		log.Printf("database: shipping channels backfilled — %d no-label order(s) → default, %d labelled order(s) still unknown",
+			res.NoLabel, res.Unknown)
 	}
 	return nil
 }

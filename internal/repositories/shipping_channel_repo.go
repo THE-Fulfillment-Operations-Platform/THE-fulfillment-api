@@ -139,45 +139,32 @@ func (r *OrderRepository) SetShippingChannel(id uint, channelID *uint, explicit 
 
 // ShippingChannelBackfill reports what BackfillShippingChannels did.
 type ShippingChannelBackfill struct {
-	NoLabel int64 // no outside label → default channel (rule b)
-	ByHost  int64 // label host matched a channel's domain (rule c)
-	Unknown int64 // label host matched nothing — stays NULL ("Chưa rõ")
+	NoLabel int64 // no outside label → default channel
+	Unknown int64 // labelled orders left without a channel ("Chưa rõ", legacy)
 }
 
-// backfillChunk bounds one "UPDATE … WHERE id IN (…)" of the host pass.
-const backfillChunk = 500
-
-// BackfillShippingChannels gives every order that has NO channel and was never
-// given one explicitly the channel models.ResolveShippingChannel derives:
+// BackfillShippingChannels gives every order that has NO channel, was never
+// given one explicitly and carries NO outside label the default channel (THE) —
+// one UPDATE. That is all it may do since 01/12/2026: the channel comes only from
+// the "Dịch vụ gửi" column or a pick, so a labelled order without a channel (the
+// first version's "Chưa rõ" — link host matched no channel) stays NULL until
+// someone picks one, and no channel is ever derived from a link's host. Values
+// already stored are never touched.
 //
-//   - rule (b), no outside label → the default no-label channel: ONE UPDATE;
-//   - rule (c), labelled orders: the few rows are read (id + link), the SAME Go
-//     rule every write path uses decides each one — host parsing stays in one
-//     place instead of a dialect-specific SQL copy — and each channel's orders
-//     are written with one "UPDATE … WHERE id IN (…)" per 500 ids.
-//
-// Idempotent and cheap once done: both passes only look at
-// shipping_channel_id IS NULL AND NOT explicit, so a second run touches nothing
-// but re-reads the labelled orders still unknown (a OneDrive link stays unknown
-// until someone picks its channel). Explicit values and orders that already
-// have a channel are never touched. UpdateColumn: updated_at is left alone —
+// Idempotent and cheap once done. UpdateColumn: updated_at is left alone —
 // backfilling is not an edit of the order. Soft-deleted orders are skipped.
-// Plain SQL (COALESCE/TRIM, IN) so the sqlite tests run the very same code.
+// Plain SQL (COALESCE/TRIM) so the sqlite tests run the very same code.
 func BackfillShippingChannels(db *gorm.DB) (ShippingChannelBackfill, error) {
 	var res ShippingChannelBackfill
 	var channels []models.ShippingChannel
 	if err := db.Where("is_active = ?", true).Order("sort_order ASC, id ASC").Find(&channels).Error; err != nil {
 		return res, err
 	}
-	if len(channels) == 0 {
-		return res, nil
-	}
 	pending := func() *gorm.DB {
 		return db.Model(&models.Order{}).
 			Where("shipping_channel_id IS NULL").
 			Where("shipping_channel_explicit = ?", false)
 	}
-
 	if def := models.DefaultNoLabelChannel(channels); def != nil {
 		upd := pending().Where("COALESCE(TRIM(external_label_url), '') = ''").
 			UpdateColumn("shipping_channel_id", def.ID)
@@ -186,36 +173,8 @@ func BackfillShippingChannels(db *gorm.DB) (ShippingChannelBackfill, error) {
 		}
 		res.NoLabel = upd.RowsAffected
 	}
-
-	var labelled []struct {
-		ID               uint
-		ExternalLabelURL string
-	}
-	if err := pending().Where("COALESCE(TRIM(external_label_url), '') <> ''").
-		Select("id, external_label_url").Scan(&labelled).Error; err != nil {
+	if err := pending().Where("COALESCE(TRIM(external_label_url), '') <> ''").Count(&res.Unknown).Error; err != nil {
 		return res, err
-	}
-	byChannel := map[uint][]uint{}
-	for _, o := range labelled {
-		id, _ := models.ResolveShippingChannel(channels, nil, o.ExternalLabelURL)
-		if id == nil {
-			res.Unknown++
-			continue
-		}
-		byChannel[*id] = append(byChannel[*id], o.ID)
-	}
-	for channelID, ids := range byChannel {
-		for start := 0; start < len(ids); start += backfillChunk {
-			end := start + backfillChunk
-			if end > len(ids) {
-				end = len(ids)
-			}
-			upd := pending().Where("id IN ?", ids[start:end]).UpdateColumn("shipping_channel_id", channelID)
-			if upd.Error != nil {
-				return res, upd.Error
-			}
-			res.ByHost += upd.RowsAffected
-		}
 	}
 	return res, nil
 }

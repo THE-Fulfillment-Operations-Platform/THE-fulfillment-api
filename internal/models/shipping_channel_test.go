@@ -12,46 +12,45 @@ func testChannels() []ShippingChannel {
 	}
 }
 
-// The rule, case by case: (a) stated → it; (b) no label → THE; (c) host match →
-// that channel; (d) anything else → nil ("Chưa rõ").
+// The rule (01/12/2026): a stated channel, else the default — the label link
+// plays no part, whatever its host.
 func TestResolveShippingChannel(t *testing.T) {
 	chs := testChannels()
-	cases := []struct {
-		name         string
-		explicit     *uint
-		label        string
-		wantID       uint // 0 = nil
-		wantExplicit bool
-	}{
-		{"stated wins over label", chID(1), "https://file.gkelogistics.com/a.pdf", 1, true},
-		{"stated without label", chID(2), "", 2, true},
-		{"no label → default", nil, "", 1, false},
-		{"blank label → default", nil, "   ", 1, false},
-		{"subdomain matches", nil, "https://file.gkelogistics.com/labels/A.pdf", 2, false},
-		{"apex matches", nil, "https://gkelogistics.com/A.pdf", 2, false},
-		{"host case + port + trailing dot", nil, "HTTPS://File.GKELogistics.COM.:8443/A.pdf", 2, false},
-		{"lookalike prefix does not match", nil, "https://evilgkelogistics.com/A.pdf", 0, false},
-		{"domain in the path does not match", nil, "https://evil.com/file.gkelogistics.com/A.pdf", 0, false},
-		{"domain as a prefix of the host does not match", nil, "https://gkelogistics.com.evil.com/A.pdf", 0, false},
-		{"OneDrive is unknown", nil, "https://1drv.ms/b/s!AbCdEf", 0, false},
-		{"inactive channel never auto-matches", nil, "https://x.old-forwarder.com/a.pdf", 0, false},
-		{"unparseable link is unknown", nil, "::not a url", 0, false},
+	if id, explicit := ResolveShippingChannel(chs, chID(2)); id == nil || *id != 2 || !explicit {
+		t.Errorf("stated GKE → %v explicit=%v", id, explicit)
 	}
-	for _, tc := range cases {
-		id, explicit := ResolveShippingChannel(chs, tc.explicit, tc.label)
-		switch {
-		case tc.wantID == 0 && id != nil:
-			t.Errorf("%s: got channel %d, want none", tc.name, *id)
-		case tc.wantID != 0 && (id == nil || *id != tc.wantID):
-			t.Errorf("%s: got %v, want %d", tc.name, id, tc.wantID)
-		}
-		if explicit != tc.wantExplicit {
-			t.Errorf("%s: explicit = %v, want %v", tc.name, explicit, tc.wantExplicit)
-		}
+	if id, explicit := ResolveShippingChannel(chs, nil); id == nil || *id != 1 || explicit {
+		t.Errorf("blank → %v explicit=%v, want THE (default), not explicit", id, explicit)
 	}
-	// No default configured: a no-label order has no channel rather than a guess.
-	if id, _ := ResolveShippingChannel(chs[1:], nil, ""); id != nil {
+	// No default configured: no channel rather than a guess.
+	if id, _ := ResolveShippingChannel(chs[1:], nil); id != nil {
 		t.Errorf("no default: got %d, want nil", *id)
+	}
+}
+
+// Domains only say which channel a link belongs to (used to refuse a mismatch):
+// the host must equal the domain or end with "."+domain.
+func TestChannelForLabelHost_DomainSuffix(t *testing.T) {
+	chs := testChannels()
+	cases := map[string]uint{ // 0 = no channel
+		"https://file.gkelogistics.com/labels/A.pdf":   2,
+		"https://gkelogistics.com/A.pdf":               2,
+		"HTTPS://File.GKELogistics.COM.:8443/A.pdf":    2,
+		"https://evilgkelogistics.com/A.pdf":           0,
+		"https://evil.com/file.gkelogistics.com/A.pdf": 0,
+		"https://gkelogistics.com.evil.com/A.pdf":      0,
+		"https://1drv.ms/b/s!AbCdEf":                   0,
+		"https://x.old-forwarder.com/a.pdf":            0, // inactive channel
+		"::not a url":                                  0,
+	}
+	for link, want := range cases {
+		c := ChannelForLabelHost(chs, LabelURLHost(link))
+		switch {
+		case want == 0 && c != nil:
+			t.Errorf("%s → %s, want none", link, c.Name)
+		case want != 0 && (c == nil || c.ID != want):
+			t.Errorf("%s → %v, want channel %d", link, c, want)
+		}
 	}
 }
 

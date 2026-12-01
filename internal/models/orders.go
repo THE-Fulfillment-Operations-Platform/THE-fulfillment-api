@@ -129,18 +129,19 @@ type Order struct {
 	// opens names the transport partner.
 	// ExternalLabelURL: link to a shipping label bought outside FFM (e.g. a PDF at
 	// the seller's own carrier). The warehouse prints it from the ship-queue
-	// screen. Set by the Excel import ("Link label"); its host also decides the
-	// order's derived ShippingChannelID.
+	// screen. Set by the label import ("Gắn mã từ Excel") or the order import's
+	// "Link label" column. It never sets ShippingChannelID; it is only checked
+	// against it (no default channel with a link; host vs channel domains).
 	ExternalLabelURL string `json:"external_label_url" gorm:"size:500"`
 
 	// ShippingChannelID is the "Đơn vị gửi" the order leaves the workshop with
-	// (THE, GKE…) — internal data, never in a seller-facing response. NULL = not
-	// known: an outside label whose host matches no channel ("Chưa rõ đơn vị
-	// gửi"); the scan screen refuses to print it until someone picks one.
-	// ShippingChannelExplicit says the value was STATED (import column "Dịch vụ
-	// gửi", a pick on the scan screen / order page) rather than derived from the
-	// label link by models.ResolveShippingChannel: a derived value follows the
-	// link when it changes or is cleared, a stated one is never overwritten.
+	// (THE, GKE…) — internal data, never in a seller-facing response. It comes
+	// ONLY from the "Dịch vụ gửi" column or a pick; blank = the default (THE),
+	// see models.ResolveShippingChannel. The label link never changes it.
+	// NULL = "Chưa rõ": only legacy labelled orders of the first version (their
+	// link host matched no channel); the scan screen refuses to print them until
+	// someone picks one. ShippingChannelExplicit says the value was STATED
+	// (column / pick) rather than defaulted — informational since 01/12/2026.
 	ShippingChannelID       *uint `json:"shipping_channel_id" gorm:"index"`
 	ShippingChannelExplicit bool  `json:"shipping_channel_explicit" gorm:"not null;default:false"`
 	// ShippingChannel exists only so AutoMigrate creates the foreign key

@@ -111,9 +111,10 @@ func TestShippingChannelSchema_UniqueNameAndDefault(t *testing.T) {
 	}
 }
 
-// The start-up backfill: rule (b) for unlabelled orders, rule (c) for labelled
-// ones, unknown hosts stay NULL, and nothing stated / already set / deleted is
-// touched — nor its updated_at. A second run changes nothing.
+// The start-up backfill (01/12/2026): only an unlabelled order without a channel
+// gets the default (THE). A labelled one stays NULL — never derived from its
+// link's host, whatever the host — and nothing stated / already set / deleted
+// is touched, nor its updated_at. A second run changes nothing.
 func TestBackfillShippingChannels_Idempotent(t *testing.T) {
 	db := newChannelDB(t)
 	if err := seedShippingChannels(db); err != nil {
@@ -149,8 +150,8 @@ func TestBackfillShippingChannels_Idempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backfill: %v", err)
 	}
-	if res.NoLabel != 2 || res.ByHost != 2 || res.Unknown != 1 {
-		t.Fatalf("first run = %+v, want 2 no-label, 2 by host, 1 unknown", res)
+	if res.NoLabel != 2 || res.Unknown != 3 {
+		t.Fatalf("first run = %+v, want 2 no-label → THE, 3 labelled left unknown", res)
 	}
 	get := func(o *models.Order) models.Order {
 		var got models.Order
@@ -160,7 +161,7 @@ func TestBackfillShippingChannels_Idempotent(t *testing.T) {
 		return got
 	}
 	want := map[*models.Order]*uint{
-		noLabel: &the.ID, blank: &the.ID, gkeA: &gke.ID, gkeB: &gke.ID, oneDrive: nil,
+		noLabel: &the.ID, blank: &the.ID, gkeA: nil, gkeB: nil, oneDrive: nil,
 		stated: &the.ID, statedNone: nil, alreadySet: &gke.ID, deleted: nil,
 	}
 	for o, w := range want {
@@ -180,8 +181,8 @@ func TestBackfillShippingChannels_Idempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second backfill: %v", err)
 	}
-	if res.NoLabel != 0 || res.ByHost != 0 || res.Unknown != 1 {
-		t.Fatalf("second run = %+v, want nothing written (1 still unknown)", res)
+	if res.NoLabel != 0 || res.Unknown != 3 {
+		t.Fatalf("second run = %+v, want nothing written (3 still unknown)", res)
 	}
 
 	// The wrapper the boot calls is the same thing, quiet when there is nothing.

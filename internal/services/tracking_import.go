@@ -58,7 +58,7 @@ type TrackingImportRow struct {
 	// the label link, or both (see ExternalLabelURL on the order).
 	LabelURL string `json:"label_url,omitempty"`
 	// Channel: the optional "Dịch vụ gửi" cell — a channel NAME from the "Đơn vị
-	// gửi" list, stated for the order (explicit; the label host no longer decides).
+	// gửi" list, stated for the order (explicit). A link never decides it.
 	Channel string `json:"channel,omitempty"`
 }
 
@@ -97,6 +97,9 @@ const (
 	TrackingIssueSharedLabel = "SHARED_LABEL"
 	// TrackingIssueBadChannel: the "Dịch vụ gửi" cell names no active channel.
 	TrackingIssueBadChannel = "BAD_CHANNEL"
+	// TrackingIssueChannelLink: the line would leave link and channel disagreeing
+	// (channelRules.labelLineProblem), e.g. a link on an order going with THE.
+	TrackingIssueChannelLink = codeChannelLinkMismatch
 )
 
 // TrackingImportMatch is a file line the matcher resolved to exactly one order.
@@ -115,8 +118,8 @@ type TrackingImportMatch struct {
 	CurrentLabel string `json:"current_label,omitempty"`
 	LabelAction  string `json:"label_action,omitempty"`
 	// Channel side ("Dịch vụ gửi"), empty when the line states none. ASSIGN = the
-	// order's channel is derived today and becomes this stated one; OVERWRITE =
-	// someone already stated a different one; UNCHANGED = same stated channel.
+	// order's channel was not stated (the default) and becomes this one;
+	// OVERWRITE = someone already stated a different one; UNCHANGED = the same.
 	Channel           string `json:"channel,omitempty"`
 	ShippingChannelID *uint  `json:"shipping_channel_id,omitempty"`
 	CurrentChannel    string `json:"current_channel,omitempty"`
@@ -471,13 +474,14 @@ func normalizeExternalLabelURL(v string) (string, string) {
 
 // TrackingImportTemplateXLSX renders the template CS downloads: order id, tracking
 // number (optional when the line only brings a label), the label link (optional
-// too) and "Dịch vụ gửi" (optional: blank = decided by the label link). The sample
-// rows show both accepted identifiers — a shop order id and an internal code — and
-// a label shared by two product lines of one order.
+// too) and "Dịch vụ gửi" (optional; a link added to an order going with THE needs
+// it — the link never changes the channel). The sample rows show both accepted
+// identifiers — a shop order id and an internal code — and a label shared by two
+// product lines of one order, each with its carrier.
 func (s *OrderService) TrackingImportTemplateXLSX() ([]byte, string, error) {
 	grid := [][]string{
 		{"OrderID", "Mã vận đơn", "Link label", "Dịch vụ gửi"},
-		{"4141801137", "92612903029511573030094547", "https://file.gkelogistics.com/labels/4141801137.pdf", ""},
+		{"4141801137", "92612903029511573030094547", "https://file.gkelogistics.com/labels/4141801137.pdf", "GKE"},
 		{"100111", "", "https://file.gkelogistics.com/labels/100111.pdf", "GKE"},
 		{"100111", "", "https://file.gkelogistics.com/labels/100111.pdf", "GKE"},
 	}
@@ -543,10 +547,11 @@ func (s *OrderService) PreviewTrackingImport(actor Actor, rows []TrackingImportR
 		})
 	}
 
-	// "Dịch vụ gửi" cells are matched against the channel list once per file.
+	// "Dịch vụ gửi" cells, and links against channels, are judged with the channel
+	// list, loaded once per file (only when a line has either).
 	var rules channelRules
 	for _, row := range rows {
-		if row.Channel != "" {
+		if row.Channel != "" || row.LabelURL != "" {
 			if rules, err = loadChannelRules(s.repo); err != nil {
 				return nil, err
 			}
@@ -722,6 +727,27 @@ func (s *OrderService) PreviewTrackingImport(actor Actor, rows []TrackingImportR
 			if c := rules.byID(ref.ShippingChannelID); c != nil {
 				m.CurrentChannel = c.Name
 			}
+		}
+	}
+
+	// (a2) Link and channel must agree once the line is applied (linkProblem): a
+	// new link on an order that goes with the default channel (THE) needs the
+	// line's "Dịch vụ gửi" naming the carrier; a link whose host belongs to
+	// another channel is refused. The link never changes the channel by itself.
+	for i := range matches {
+		if drop[i] {
+			continue
+		}
+		m := &matches[i]
+		ref := refByID[m.OrderID]
+		newLabel := ""
+		if m.LabelAction == TrackingActionAssign || m.LabelAction == TrackingActionOverwrite {
+			newLabel = m.LabelURL
+		}
+		if problem := rules.labelLineProblem(ref.ShippingChannelID, ref.ExternalLabelURL, newLabel, m.ShippingChannelID); problem != "" {
+			drop[i] = true
+			issue(TrackingImportRow{Row: m.Row, OrderKey: m.InternalCode, TrackingNumber: m.TrackingNumber,
+				LabelURL: m.LabelURL, Channel: m.Channel}, TrackingIssueChannelLink, problem)
 		}
 	}
 
@@ -913,8 +939,9 @@ func (s *OrderService) CommitTrackingImport(actor Actor, in TrackingImportCommit
 		return nil, apperr.BadRequest(fmt.Sprintf("Tối đa %d đơn mỗi lần gắn — chia nhỏ file và thử lại", MaxTrackingCommitBatch))
 	}
 
-	// One channel list for the whole batch: a new label re-derives the channel
-	// of orders nobody stated one for, and a "Dịch vụ gửi" states one.
+	// One channel list for the whole batch: a line's link and channel are judged
+	// together against the order as it is now (the same rule as the preview —
+	// the client cannot skip it).
 	rules, err := loadChannelRules(s.repo)
 	if err != nil {
 		return nil, err
@@ -948,20 +975,36 @@ func (s *OrderService) CommitTrackingImport(actor Actor, in TrackingImportCommit
 			}
 			res.Failed = append(res.Failed, TrackingCommitFailure{OrderID: a.OrderID, Reason: reason})
 		}
+		// Judge before writing anything for this order, then write the channel
+		// BEFORE the link: a failure in between can leave "GKE, no link yet", never
+		// "THE with a link".
+		var state *repositories.OrderChannelState
+		if label != "" || a.ShippingChannelID != nil {
+			st, err := s.repo.Order.OrderChannelState(a.OrderID)
+			if err != nil {
+				failure(apperr.NotFound("Order not found"))
+				continue
+			}
+			if problem := rules.labelLineProblem(st.ShippingChannelID, st.ExternalLabelURL, label, a.ShippingChannelID); problem != "" {
+				failure(apperr.Unprocessable(problem))
+				continue
+			}
+			state = st
+		}
 		if number != "" {
 			if _, err := s.UpdateTracking(actor, a.OrderID, UpdateTrackingInput{TrackingNumber: &number}); err != nil {
 				failure(err)
 				continue
 			}
 		}
-		if label != "" {
-			if err := s.setExternalLabel(actor, a.OrderID, label, rules); err != nil {
+		if a.ShippingChannelID != nil {
+			if _, err := s.writeShippingChannel(actor, state, a.ShippingChannelID, rules); err != nil {
 				failure(err)
 				continue
 			}
 		}
-		if a.ShippingChannelID != nil {
-			if _, err := s.stateShippingChannel(actor, a.OrderID, a.ShippingChannelID, rules); err != nil {
+		if label != "" {
+			if err := s.setExternalLabel(actor, a.OrderID, label); err != nil {
 				failure(err)
 				continue
 			}
@@ -974,10 +1017,10 @@ func (s *OrderService) CommitTrackingImport(actor Actor, in TrackingImportCommit
 }
 
 // setExternalLabel stores the outside label link on the order, with an audit
-// entry holding the old and new link. No tracking state, no provider call: the
-// link is a print source for the warehouse — and, unless someone stated the
-// order's channel, what decides it (rules.labelChangeFields).
-func (s *OrderService) setExternalLabel(actor Actor, orderID uint, label string, rules channelRules) error {
+// entry holding the old and new link. It touches nothing else — no tracking
+// state, no provider call, and never the channel (01/12/2026: the link does not
+// decide it; CommitTrackingImport checked the two agree before calling this).
+func (s *OrderService) setExternalLabel(actor Actor, orderID uint, label string) error {
 	order, err := s.GetOrder(orderID)
 	if err != nil {
 		return err
@@ -985,7 +1028,7 @@ func (s *OrderService) setExternalLabel(actor Actor, orderID uint, label string,
 	if order.ExternalLabelURL == label {
 		return nil
 	}
-	if err := s.repo.Order.UpdateTracking(order.ID, rules.labelChangeFields(order.ShippingChannelExplicit, label)); err != nil {
+	if err := s.repo.Order.UpdateTracking(order.ID, map[string]interface{}{"external_label_url": label}); err != nil {
 		return apperr.Internal("could not save external label").Wrap(err)
 	}
 	s.audit.Log(actor, "ORDER_EXTERNAL_LABEL_SET", "order", &order.ID,
@@ -1006,13 +1049,8 @@ func (s *OrderService) ClearExternalLabel(actor Actor, orderID uint) error {
 	if strings.TrimSpace(order.ExternalLabelURL) == "" {
 		return apperr.NotFound("Đơn này không có link label ngoài")
 	}
-	// No link any more: a derived channel goes back to the no-label default
-	// (THE); a stated one stays as stated.
-	rules, err := loadChannelRules(s.repo)
-	if err != nil {
-		return err
-	}
-	if err := s.repo.Order.UpdateTracking(order.ID, rules.labelChangeFields(order.ShippingChannelExplicit, "")); err != nil {
+	// The channel stays as it is: removing a link never changes it (01/12/2026).
+	if err := s.repo.Order.UpdateTracking(order.ID, map[string]interface{}{"external_label_url": ""}); err != nil {
 		return apperr.Internal("could not clear external label").Wrap(err)
 	}
 	s.audit.Log(actor, "ORDER_EXTERNAL_LABEL_SET", "order", &order.ID,

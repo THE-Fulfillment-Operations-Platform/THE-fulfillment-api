@@ -14,8 +14,11 @@ import (
 	"the-fulfillment/backend/internal/models"
 )
 
-// The "Đơn vị gửi" deploy on a REAL Postgres, at production size (30/11/2026:
-// ~8,600 orders without an outside label, 1,242 GKE links, 2 OneDrive links).
+// The "Đơn vị gửi" boot on a REAL Postgres, at production size, as production is
+// now (01/12/2026): the first version already stored THE on ~8,600 unlabelled
+// orders and GKE on 1,242 GKE-labelled ones; 2 OneDrive orders stayed NULL. New
+// orders without a channel arrive too. The boot must keep every stored value,
+// give the unlabelled newcomers THE, and derive NOTHING from a link's host.
 // Runs only with FFM_PG_TEST_DSN, e.g.
 //
 //	FFM_PG_TEST_DSN='postgres://ffm@127.0.0.1:55432/ffm_test?sslmode=disable' go test ./internal/database -run TestShippingChannelsPostgres -v
@@ -49,32 +52,38 @@ func TestShippingChannelsPostgres(t *testing.T) {
 		}
 	}
 
-	// 1. A database as it is before this deploy: today's schema minus everything
-	//    "Đơn vị gửi" added, holding production-sized data.
+	// 1. Production as it is: schema + channels in place, v1 values stored.
 	if err := AutoMigrate(db); err != nil {
 		t.Fatalf("migrate (fresh): %v", err)
 	}
 	for _, q := range []string{
-		`ALTER TABLE orders DROP CONSTRAINT fk_orders_shipping_channel`,
-		`ALTER TABLE orders DROP COLUMN shipping_channel_id, DROP COLUMN shipping_channel_explicit`,
-		`DROP TABLE shipping_channels`,
-		`DELETE FROM data_migrations WHERE name = '2026-11-30-shipping-channels-seed'`,
 		`INSERT INTO sellers (code, name, status, created_at, updated_at) VALUES ('S1', 'Seller', 'active', now(), now())`,
-		`INSERT INTO orders (internal_code, store_order_id, seller_id, external_label_url, created_at, updated_at)
-		 SELECT 'N' || g, 'SO-N' || g, 1, CASE WHEN g % 10 = 0 THEN '   ' ELSE '' END, now(), '2026-11-01 08:00:00+07'
+		// v1: unlabelled → THE, GKE-labelled → GKE (both derived, not explicit).
+		`INSERT INTO orders (internal_code, store_order_id, seller_id, external_label_url, shipping_channel_id, order_date, daily_seq, created_at, updated_at)
+		 SELECT 'N' || g, 'SO-N' || g, 1, '', (SELECT id FROM shipping_channels WHERE name = 'THE'), '2026-11-01', g, now(), '2026-11-01 08:00:00+07'
 		   FROM generate_series(1, 8600) g`,
-		`INSERT INTO orders (internal_code, store_order_id, seller_id, external_label_url, created_at, updated_at)
-		 SELECT 'G' || g, 'SO-G' || g, 1, 'https://file.gkelogistics.com/labels/' || g || '.pdf', now(), '2026-11-01 08:00:00+07'
+		`INSERT INTO orders (internal_code, store_order_id, seller_id, external_label_url, shipping_channel_id, order_date, daily_seq, created_at, updated_at)
+		 SELECT 'G' || g, 'SO-G' || g, 1, 'https://file.gkelogistics.com/labels/' || g || '.pdf',
+		        (SELECT id FROM shipping_channels WHERE name = 'GKE'), '2026-11-02', g, now(), '2026-11-01 08:00:00+07'
 		   FROM generate_series(1, 1242) g`,
-		`INSERT INTO orders (internal_code, store_order_id, seller_id, external_label_url, created_at, updated_at) VALUES
-		 ('O1', 'SO-O1', 1, 'https://1drv.ms/b/s!AbC', now(), '2026-11-01 08:00:00+07'),
-		 ('O2', 'SO-O2', 1, 'https://1drv.ms/b/s!XyZ', now(), '2026-11-01 08:00:00+07')`,
-		// A soft-deleted order is left alone.
-		`INSERT INTO orders (internal_code, store_order_id, seller_id, created_at, updated_at, deleted_at)
-		 VALUES ('D1', 'SO-D1', 1, now(), now(), now())`,
+		`INSERT INTO orders (internal_code, store_order_id, seller_id, external_label_url, order_date, daily_seq, created_at, updated_at) VALUES
+		 ('O1', 'SO-O1', 1, 'https://1drv.ms/b/s!AbC', '2026-11-03', 1, now(), '2026-11-01 08:00:00+07'),
+		 ('O2', 'SO-O2', 1, 'https://1drv.ms/b/s!XyZ', '2026-11-03', 2, now(), '2026-11-01 08:00:00+07')`,
+		// Newcomers without a channel: 50 unlabelled (→ THE), 3 with a GKE link (stay NULL).
+		`INSERT INTO orders (internal_code, store_order_id, seller_id, external_label_url, order_date, daily_seq, created_at, updated_at)
+		 SELECT 'M' || g, 'SO-M' || g, 1, CASE WHEN g % 10 = 0 THEN '   ' ELSE '' END, '2026-12-01', g, now(), '2026-11-01 08:00:00+07'
+		   FROM generate_series(1, 50) g`,
+		`INSERT INTO orders (internal_code, store_order_id, seller_id, external_label_url, order_date, daily_seq, created_at, updated_at)
+		 SELECT 'L' || g, 'SO-L' || g, 1, 'https://file.gkelogistics.com/labels/new-' || g || '.pdf', '2026-12-01', 100 + g, now(), '2026-11-01 08:00:00+07'
+		   FROM generate_series(1, 3) g`,
+		// A soft-deleted order is left alone. (Every row has its order_date, as in
+		// production — otherwise the unrelated one-time "STT trong ngày" backfill
+		// runs and dominates the timing.)
+		`INSERT INTO orders (internal_code, store_order_id, seller_id, order_date, daily_seq, created_at, updated_at, deleted_at)
+		 VALUES ('D1', 'SO-D1', 1, '2026-12-01', 999, now(), now(), now())`,
 	} {
 		if err := db.Exec(q).Error; err != nil {
-			t.Fatalf("set up the pre-deploy database: %v\n%s", err, q)
+			t.Fatalf("set up the database: %v\n%s", err, q)
 		}
 	}
 
@@ -83,7 +92,7 @@ func TestShippingChannelsPostgres(t *testing.T) {
 	if err := AutoMigrate(db); err != nil {
 		t.Fatalf("migrate (deploy): %v", err)
 	}
-	t.Logf("deploy migration on 9,845 orders took %s", time.Since(start).Round(time.Millisecond))
+	t.Logf("boot migration on 9,898 orders took %s", time.Since(start).Round(time.Millisecond))
 
 	var fk int64
 	db.Raw(`SELECT COUNT(*) FROM pg_constraint WHERE conname = 'fk_orders_shipping_channel'`).Scan(&fk)
@@ -117,8 +126,8 @@ func TestShippingChannelsPostgres(t *testing.T) {
 		return out
 	}
 	got := counts()
-	if got["THE"] != 8600 || got["GKE"] != 1242 || got["(chưa rõ)"] != 2 || len(got) != 3 {
-		t.Fatalf("after deploy: %v, want THE 8600, GKE 1242, chưa rõ 2", got)
+	if got["THE"] != 8650 || got["GKE"] != 1242 || got["(chưa rõ)"] != 5 || len(got) != 3 {
+		t.Fatalf("after deploy: %v, want THE 8650 (8600 kept + 50 new), GKE 1242 kept, chưa rõ 5 (2 OneDrive + 3 new GKE links — never by host)", got)
 	}
 	var moved, explicit, deletedSet int64
 	db.Raw(`SELECT COUNT(*) FROM orders WHERE updated_at <> '2026-11-01 08:00:00+07' AND deleted_at IS NULL`).Scan(&moved)
@@ -134,7 +143,7 @@ func TestShippingChannelsPostgres(t *testing.T) {
 		t.Fatalf("migrate (second boot): %v", err)
 	}
 	t.Logf("second boot took %s", time.Since(start).Round(time.Millisecond))
-	if again := counts(); again["THE"] != 8600 || again["GKE"] != 1242 || again["(chưa rõ)"] != 2 {
+	if again := counts(); again["THE"] != 8650 || again["GKE"] != 1242 || again["(chưa rõ)"] != 5 {
 		t.Fatalf("second boot changed: %v", again)
 	}
 	var n int64

@@ -15,10 +15,12 @@ import (
 
 // "Đơn vị gửi" — which forwarder an order leaves the workshop with (THE, GKE…).
 //
-// The rule deciding an order's channel is models.ResolveShippingChannel. Every
-// write path reaches it through channelRules.resolve below — import commit,
-// direct create, open API, warranty re-ship, setting / clearing the label link —
-// and the start-up backfill calls the same function, so there is one rule.
+// One source (Nghĩa, 01/12/2026): the channel is what the "Dịch vụ gửi" column
+// or a pick states, else the default (THE) — models.ResolveShippingChannel,
+// reached through channelRules.resolve by every path that creates an order. The
+// label link never decides or changes it; wherever a channel and a link meet
+// (order import, label import, a pick) they are checked together by
+// channelRules.linkProblem, the one consistency rule.
 
 // channelRules is the channel list as one operation sees it: loaded once per
 // request (a file of a thousand orders costs one query, not a thousand).
@@ -42,8 +44,73 @@ func loadChannelRules(repo *repositories.Repositories) (channelRules, error) {
 }
 
 // resolve applies models.ResolveShippingChannel to the active list.
-func (r channelRules) resolve(explicitID *uint, labelURL string) (*uint, bool) {
-	return models.ResolveShippingChannel(r.active, explicitID, labelURL)
+func (r channelRules) resolve(explicitID *uint) (*uint, bool) {
+	return models.ResolveShippingChannel(r.active, explicitID)
+}
+
+// defaultChannel is the default (no-label) channel, nil when none is configured.
+func (r channelRules) defaultChannel() *models.ShippingChannel {
+	return models.DefaultNoLabelChannel(r.active)
+}
+
+// isDefault reports whether id is the default channel.
+func (r channelRules) isDefault(id *uint) bool {
+	def := r.defaultChannel()
+	return def != nil && id != nil && *id == def.ID
+}
+
+// linkProblem is the one consistency rule between an order's channel and its
+// outside label link ("" = consistent):
+//
+//   - a link on the DEFAULT channel (THE) is always a mistake — FFM refuses to
+//     send an order with an outside label to THE;
+//   - a link whose host belongs to channel X (X's domains) on another channel Y.
+//
+// stated says the channel comes from the line being judged ("Dịch vụ gửi ghi Y")
+// rather than from the order as it is ("đơn đang đi Y"). A channel-less legacy
+// order (nil) is let through: its channel is picked at the scan box.
+func (r channelRules) linkProblem(channelID *uint, label string, stated bool) string {
+	if strings.TrimSpace(label) == "" || channelID == nil {
+		return ""
+	}
+	if r.isDefault(channelID) {
+		def := r.defaultChannel().Name
+		return fmt.Sprintf("Đơn có link label nhưng Dịch vụ gửi là %s — ghi đúng hãng của label (vd GKE), hoặc bỏ link nếu đi %s", def, def)
+	}
+	owner := models.ChannelForLabelHost(r.active, models.LabelURLHost(label))
+	if owner == nil || owner.ID == *channelID {
+		return ""
+	}
+	name := channelLabel(r.names(), channelID)
+	if stated {
+		return fmt.Sprintf("Link label là của %s nhưng Dịch vụ gửi ghi %s", owner.Name, name)
+	}
+	return fmt.Sprintf("Link label là của %s nhưng đơn đang đi %s — ghi Dịch vụ gửi đúng hãng trong file", owner.Name, name)
+}
+
+// codeChannelLinkMismatch is the error / issue code of every linkProblem.
+const codeChannelLinkMismatch = "CHANNEL_LINK_MISMATCH"
+
+// labelLineProblem judges one line of the label import ("Gắn mã từ Excel") by
+// the state it would leave the order in. newLabel / stated are what the line
+// sets ("" / nil = leaves it); current / currentLabel are the order as it is. A
+// line that changes neither the link nor the channel is not judged — a tracking
+// number must not be refused over an older inconsistency.
+func (r channelRules) labelLineProblem(current *uint, currentLabel, newLabel string, stated *uint) string {
+	if newLabel == "" && stated == nil {
+		return ""
+	}
+	label := currentLabel
+	if newLabel != "" {
+		label = newLabel
+	}
+	if stated != nil {
+		return r.linkProblem(stated, label, true)
+	}
+	if r.isDefault(current) {
+		return fmt.Sprintf("Đơn đang đi %s — gắn link label thì ghi Dịch vụ gửi (vd GKE) trong file", r.defaultChannel().Name)
+	}
+	return r.linkProblem(current, label, false)
 }
 
 // byName finds a live channel by its name, case- and spacing-insensitively.
@@ -105,20 +172,9 @@ func (r channelRules) explicitByName(name string) (*models.ShippingChannel, stri
 	return c, ""
 }
 
-// labelChangeFields is what to write next to a new label link (empty = link
-// cleared): the derived channel follows the link, an explicit one stays.
-func (r channelRules) labelChangeFields(explicit bool, label string) map[string]interface{} {
-	fields := map[string]interface{}{"external_label_url": label}
-	if !explicit {
-		id, _ := r.resolve(nil, label)
-		fields["shipping_channel_id"] = id
-	}
-	return fields
-}
-
 // ChannelView is how a screen shows an order's "Đơn vị gửi". ChannelUnknown =
-// no channel (an outside label from an unknown host): the scan screen refuses
-// to print until someone picks one.
+// no channel (a legacy labelled order of the first version): the scan screen
+// refuses to print until someone picks one.
 type ChannelView struct {
 	ShippingChannelID       *uint  `json:"shipping_channel_id"`
 	ShippingChannelName     string `json:"shipping_channel_name,omitempty"`
@@ -169,13 +225,6 @@ type ShippingChannelInput struct {
 	IsDefaultNoLabel *bool     `json:"is_default_no_label"`
 	IsActive         *bool     `json:"is_active"`
 	SortOrder        *int      `json:"sort_order"`
-}
-
-// ShippingChannelSaved is a saved channel plus how many orders without a channel
-// the save let the rule fill in (a new domain can match "Chưa rõ" labels).
-type ShippingChannelSaved struct {
-	models.ShippingChannel
-	BackfilledOrders int64 `json:"backfilled_orders"`
 }
 
 // List returns every live channel; withCounts adds how many live orders use each.
@@ -271,18 +320,8 @@ func (s *ShippingChannelService) othersThan(id uint) ([]models.ShippingChannel, 
 	return out, nil
 }
 
-// backfill lets the rule fill in orders still without a channel after a save
-// (a new domain, or a new default). Orders that already have one are untouched.
-func (s *ShippingChannelService) backfill() int64 {
-	res, err := repositories.BackfillShippingChannels(s.repo.DB)
-	if err != nil {
-		return 0 // the save itself succeeded; the next boot backfills again
-	}
-	return res.NoLabel + res.ByHost
-}
-
 // Create adds a channel.
-func (s *ShippingChannelService) Create(actor Actor, in ShippingChannelInput) (*ShippingChannelSaved, error) {
+func (s *ShippingChannelService) Create(actor Actor, in ShippingChannelInput) (*models.ShippingChannel, error) {
 	if !canManageChannels(actor) {
 		return nil, apperr.Forbidden("Bạn không có quyền sửa danh mục Đơn vị gửi")
 	}
@@ -314,7 +353,7 @@ func (s *ShippingChannelService) Create(actor Actor, in ShippingChannelInput) (*
 		return nil, apperr.Internal("could not create shipping channel").Wrap(err)
 	}
 	s.audit.Log(actor, "SHIPPING_CHANNEL_CREATE", "shipping_channel", &c.ID, "Thêm đơn vị gửi "+c.Name, c)
-	return &ShippingChannelSaved{ShippingChannel: *c, BackfilledOrders: s.backfill()}, nil
+	return c, nil
 }
 
 // applyChannelInput copies the sent fields onto c, cleaned.
@@ -347,7 +386,7 @@ func applyChannelInput(c *models.ShippingChannel, in ShippingChannelInput) error
 // Update edits a channel. The no-label default can only MOVE: ticking it on one
 // channel takes it off the previous one; unticking it, or deactivating the
 // default, is refused — there must always be exactly one.
-func (s *ShippingChannelService) Update(actor Actor, id uint, in ShippingChannelInput) (*ShippingChannelSaved, error) {
+func (s *ShippingChannelService) Update(actor Actor, id uint, in ShippingChannelInput) (*models.ShippingChannel, error) {
 	if !canManageChannels(actor) {
 		return nil, apperr.Forbidden("Bạn không có quyền sửa danh mục Đơn vị gửi")
 	}
@@ -399,7 +438,7 @@ func (s *ShippingChannelService) Update(actor Actor, id uint, in ShippingChannel
 	if err != nil {
 		return nil, apperr.Internal("lookup failed").Wrap(err)
 	}
-	return &ShippingChannelSaved{ShippingChannel: *saved, BackfilledOrders: s.backfill()}, nil
+	return saved, nil
 }
 
 // Delete removes a channel no order uses. A used one can only be deactivated:
@@ -440,11 +479,9 @@ func canSetShippingChannel(a Actor) bool {
 	return a.Can(models.Manage(models.FeatShipQueue)) || a.Can(models.Manage(models.FeatOrders))
 }
 
-// SetShippingChannelInput: either a channel (stated, explicit) or auto=true —
-// drop the stated value and let the label link decide again.
+// SetShippingChannelInput: the channel to state (required, active).
 type SetShippingChannelInput struct {
 	ShippingChannelID *uint `json:"shipping_channel_id"`
-	Auto              bool  `json:"auto"`
 }
 
 // OrderChannelResult is an order's channel after a change.
@@ -453,14 +490,14 @@ type OrderChannelResult struct {
 	ChannelView
 }
 
-// SetShippingChannel states (or un-states) an order's channel — the pick on the
-// "Quét in label" screen and on the order page.
+// SetShippingChannel states an order's channel — the pick on the "Quét in
+// label" screen and on the order page.
 func (s *OrderService) SetShippingChannel(actor Actor, orderID uint, in SetShippingChannelInput) (*OrderChannelResult, error) {
 	if !canSetShippingChannel(actor) {
 		return nil, apperr.Forbidden("Bạn không có quyền chọn đơn vị gửi")
 	}
-	if (in.ShippingChannelID == nil) == !in.Auto {
-		return nil, apperr.BadRequest("Gửi shipping_channel_id hoặc auto=true (một trong hai)")
+	if in.ShippingChannelID == nil {
+		return nil, apperr.BadRequest("Thiếu shipping_channel_id")
 	}
 	rules, err := loadChannelRules(s.repo)
 	if err != nil {
@@ -469,9 +506,9 @@ func (s *OrderService) SetShippingChannel(actor Actor, orderID uint, in SetShipp
 	return s.stateShippingChannel(actor, orderID, in.ShippingChannelID, rules)
 }
 
-// stateShippingChannel writes an order's channel: channelID set = stated
-// (explicit, must be active), nil = back to what the label link derives. The
-// caller checks permission (the scan box / order page, or the label import).
+// stateShippingChannel writes the channel an order is stated to go with (must be
+// active, and consistent with the order's label link — linkProblem). The caller
+// checks permission (the scan box / order page, or the label import).
 func (s *OrderService) stateShippingChannel(actor Actor, orderID uint, channelID *uint, rules channelRules) (*OrderChannelResult, error) {
 	order, err := s.repo.Order.OrderChannelState(orderID)
 	if err != nil {
@@ -480,11 +517,21 @@ func (s *OrderService) stateShippingChannel(actor Actor, orderID uint, channelID
 		}
 		return nil, apperr.Internal("lookup failed").Wrap(err)
 	}
-	if channelID != nil && rules.activeByID(*channelID) == nil {
+	if problem := rules.linkProblem(channelID, order.ExternalLabelURL, true); problem != "" {
+		return nil, apperr.Unprocessable(problem)
+	}
+	return s.writeShippingChannel(actor, order, channelID, rules)
+}
+
+// writeShippingChannel writes a stated channel (must be active) WITHOUT the link
+// check: for a caller that already judged the order's final state — the label
+// import sets a channel and a new link in one line.
+func (s *OrderService) writeShippingChannel(actor Actor, order *repositories.OrderChannelState, channelID *uint, rules channelRules) (*OrderChannelResult, error) {
+	if channelID == nil || rules.activeByID(*channelID) == nil {
 		return nil, apperr.Unprocessable("Đơn vị gửi không có hoặc đang ngừng dùng")
 	}
 	names := rules.names()
-	id, explicit := rules.resolve(channelID, order.ExternalLabelURL)
+	id, explicit := rules.resolve(channelID)
 	same := explicit == order.ShippingChannelExplicit &&
 		((id == nil && order.ShippingChannelID == nil) || (id != nil && order.ShippingChannelID != nil && *id == *order.ShippingChannelID))
 	if !same {
@@ -492,9 +539,6 @@ func (s *OrderService) stateShippingChannel(actor Actor, orderID uint, channelID
 			return nil, apperr.Internal("could not save shipping channel").Wrap(err)
 		}
 		summary := "Chọn đơn vị gửi " + channelLabel(names, id) + " cho " + order.InternalCode
-		if !explicit {
-			summary = "Đơn vị gửi của " + order.InternalCode + " về tự động theo link label: " + channelLabel(names, id)
-		}
 		s.audit.Log(actor, "ORDER_SHIPPING_CHANNEL_SET", "order", &order.ID, summary, models.JSONMap{
 			"shipping_channel": []string{channelLabel(names, order.ShippingChannelID), channelLabel(names, id)},
 			"explicit":         []bool{order.ShippingChannelExplicit, explicit},

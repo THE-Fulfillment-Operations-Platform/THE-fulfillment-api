@@ -58,11 +58,11 @@ func (s *OrderService) ExportItemsAsImportXLSX(actor Actor, f repositories.ItemF
 }
 
 // importTemplateRow is one item in orderImportTemplateHeaders order.
-// "Dịch vụ gửi" is the order's EFFECTIVE channel — stated or derived — because
-// the column is required on re-import (01/12/2026): a blank cell would refuse
-// the order. It stays blank only for "Chưa rõ" (no channel), which the re-import
-// then reports as CHANNEL_MISSING — someone has to decide it. The recreated
-// order holds the channel as stated (explicit).
+// "Link label" is the order's link and "Dịch vụ gửi" its channel name, stated or
+// default, so the recreated order gets the same channel + link (stated). Only a
+// legacy "Chưa rõ" order (no channel) leaves "Dịch vụ gửi" blank — and with its
+// link the re-import refuses it (CHANNEL_LINK_MISMATCH) until someone names the
+// carrier.
 func importTemplateRow(it *models.OrderItem, channels map[uint]models.ShippingChannel) []string {
 	o := it.Order
 	if o == nil {
@@ -81,6 +81,6 @@ func importTemplateRow(it *models.OrderItem, channels map[uint]models.ShippingCh
 		o.ShippingAddress1, o.ShippingAddress2, o.ShippingCity, o.ShippingProvince, o.ShippingZip, o.ShippingCountry,
 		o.StoreOrderID, it.SKUCode, it.ImageCode, strconv.Itoa(qty),
 		it.DesignURL, it.BackDesignURL, it.MockupURL, it.EngraveText,
-		o.ShippingPhone, o.Note, channel,
+		o.ShippingPhone, o.Note, o.ExternalLabelURL, channel,
 	}
 }

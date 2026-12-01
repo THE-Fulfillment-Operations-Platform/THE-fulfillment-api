@@ -2,6 +2,7 @@ package services
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"gorm.io/gorm"
@@ -74,60 +75,72 @@ func commitLabel(t *testing.T, svc *OrderService, orderID uint, label string) {
 	}
 }
 
-// A derived channel follows the label link: set → by host, unknown host →
-// none, cleared → back to the no-label default.
-func TestShippingChannel_LabelSetAndClearRederive(t *testing.T) {
+// The link never moves the channel (01/12/2026): setting it on a GKE order
+// leaves GKE, clearing it leaves GKE, and a legacy order with no channel stays
+// "Chưa rõ" whatever its link's host.
+func TestShippingChannel_LinkNeverChangesChannel(t *testing.T) {
 	db, svc := newTrackingImportFixture(t)
 	the, gke, _ := seedTestChannels(t, db)
 	o := seedLabelOrder(t, svc, "100001", "SO-A", "")
 	backfill(t, db)
-	wantChannel(t, db, o.ID, the, false, "no label")
+	wantChannel(t, db, o.ID, the, false, "no label → THE by the backfill")
 
+	if _, err := svc.SetShippingChannel(opsActor(), o.ID, SetShippingChannelInput{ShippingChannelID: &gke.ID}); err != nil {
+		t.Fatalf("pick GKE: %v", err)
+	}
 	commitLabel(t, svc, o.ID, lblA)
-	wantChannel(t, db, o.ID, gke, false, "GKE link")
-
-	commitLabel(t, svc, o.ID, oneDriveLabel)
-	wantChannel(t, db, o.ID, nil, false, "OneDrive link")
-
+	wantChannel(t, db, o.ID, gke, true, "GKE link added")
+	commitLabel(t, svc, o.ID, oneDriveLabel) // a link of no known host on GKE: allowed
+	wantChannel(t, db, o.ID, gke, true, "link replaced")
 	if err := svc.ClearExternalLabel(opsActor(), o.ID); err != nil {
 		t.Fatalf("clear: %v", err)
 	}
-	wantChannel(t, db, o.ID, the, false, "link cleared")
+	wantChannel(t, db, o.ID, gke, true, "link cleared")
+
+	// Legacy: a GKE-host link and no channel — the backfill and the boot never
+	// derive one any more.
+	legacy := seedLabelOrder(t, svc, "100002", "SO-B", lblB)
+	backfill(t, db)
+	wantChannel(t, db, legacy.ID, nil, false, "legacy labelled order")
 }
 
-// A stated channel is never overwritten by the rule — not by a new link, not by
-// clearing it. auto=true hands the order back to the rule.
-func TestShippingChannel_ExplicitNotOverwritten(t *testing.T) {
+// A pick must agree with the order's link: THE on an order with a link, or a
+// channel other than the one the link's host belongs to, is refused.
+func TestSetShippingChannel_MustFitTheLink(t *testing.T) {
 	db, svc := newTrackingImportFixture(t)
 	the, gke, _ := seedTestChannels(t, db)
-	o := seedLabelOrder(t, svc, "100001", "SO-A", lblA)
-	backfill(t, db)
-	wantChannel(t, db, o.ID, gke, false, "backfilled")
-
-	res, err := svc.SetShippingChannel(opsActor(), o.ID, SetShippingChannelInput{ShippingChannelID: &the.ID})
-	if err != nil {
-		t.Fatalf("set THE: %v", err)
+	post := &models.ShippingChannel{Name: "Bưu điện", Color: "green", Domains: models.DomainList{}, IsActive: true, SortOrder: 40}
+	if err := db.Create(post).Error; err != nil {
+		t.Fatal(err)
 	}
-	if res.ShippingChannelName != "THE" || !res.ShippingChannelExplicit || res.ChannelUnknown {
-		t.Fatalf("set result = %+v", res)
+	legacy := seedLabelOrder(t, svc, "100001", "SO-A", lblA) // GKE host, no channel
+	pick := func(id uint) error {
+		_, err := svc.SetShippingChannel(opsActor(), legacy.ID, SetShippingChannelInput{ShippingChannelID: &id})
+		return err
 	}
-	commitLabel(t, svc, o.ID, lblB)
-	wantChannel(t, db, o.ID, the, true, "new link after a stated channel")
-	if err := svc.ClearExternalLabel(opsActor(), o.ID); err != nil {
-		t.Fatalf("clear: %v", err)
+	if err := pick(the.ID); status(err) != http.StatusUnprocessableEntity || !strings.Contains(err.Error(), msgTHEWithLink) {
+		t.Errorf("THE on a labelled order: %v", err)
 	}
-	wantChannel(t, db, o.ID, the, true, "link cleared after a stated channel")
-
-	commitLabel(t, svc, o.ID, lblC)
-	if _, err := svc.SetShippingChannel(opsActor(), o.ID, SetShippingChannelInput{Auto: true}); err != nil {
-		t.Fatalf("auto: %v", err)
+	if err := pick(post.ID); status(err) != http.StatusUnprocessableEntity ||
+		!strings.Contains(err.Error(), "Link label là của GKE nhưng Dịch vụ gửi ghi Bưu điện") {
+		t.Errorf("Bưu điện on a GKE link: %v", err)
 	}
-	wantChannel(t, db, o.ID, gke, false, "back to auto with a GKE link")
+	wantChannel(t, db, legacy.ID, nil, false, "after refused picks")
+	if err := pick(gke.ID); err != nil {
+		t.Fatalf("GKE on a GKE link: %v", err)
+	}
+	wantChannel(t, db, legacy.ID, gke, true, "picked GKE")
+	// Without a link anything active goes, THE included.
+	plain := seedLabelOrder(t, svc, "100002", "SO-B", "")
+	if _, err := svc.SetShippingChannel(opsActor(), plain.ID, SetShippingChannelInput{ShippingChannelID: &the.ID}); err != nil {
+		t.Fatalf("THE without a link: %v", err)
+	}
+	wantChannel(t, db, plain.ID, the, true, "THE without a link")
 }
 
 func TestSetShippingChannel_Guards(t *testing.T) {
 	db, svc := newTrackingImportFixture(t)
-	the, gke, retired := seedTestChannels(t, db)
+	_, gke, retired := seedTestChannels(t, db)
 	o := seedLabelOrder(t, svc, "100001", "SO-A", oneDriveLabel)
 
 	pick := func(a Actor, in SetShippingChannelInput) int {
@@ -153,10 +166,7 @@ func TestSetShippingChannel_Guards(t *testing.T) {
 		t.Errorf("unknown channel: status %d, want 422", got)
 	}
 	if got := pick(opsActor(), SetShippingChannelInput{}); got != http.StatusBadRequest {
-		t.Errorf("neither id nor auto: status %d, want 400", got)
-	}
-	if got := pick(opsActor(), SetShippingChannelInput{ShippingChannelID: &the.ID, Auto: true}); got != http.StatusBadRequest {
-		t.Errorf("both id and auto: status %d, want 400", got)
+		t.Errorf("no channel id: status %d, want 400", got)
 	}
 	if _, err := svc.SetShippingChannel(opsActor(), 424242, gkeIn); status(err) != http.StatusNotFound {
 		t.Errorf("missing order: %v, want 404", err)
@@ -183,9 +193,9 @@ func TestLabelScan_ChannelPayload(t *testing.T) {
 	svc := newPackingService(db, newSync(t, db, newFakeProvider()))
 	_, gke, _ := seedTestChannels(t, db)
 	gkeOrder := seedOrderForShipping(t, db, "100001", models.StatusQCPassed)
-	db.Model(gkeOrder).Update("external_label_url", "https://file.gkelogistics.com/labels/X.pdf")
+	db.Model(gkeOrder).Updates(map[string]interface{}{"external_label_url": "https://file.gkelogistics.com/labels/X.pdf", "shipping_channel_id": gke.ID})
 	seedOrderForShipping(t, db, "100002", models.StatusQCPassed)
-	unknown := seedOrderForShipping(t, db, "100003", models.StatusQCPassed)
+	unknown := seedOrderForShipping(t, db, "100003", models.StatusQCPassed) // legacy: link, no channel
 	db.Model(unknown).Update("external_label_url", oneDriveLabel)
 	backfill(t, db)
 
@@ -230,8 +240,8 @@ func TestItemsFilter_Channel(t *testing.T) {
 	fx.seed(t, journeySeed{code: "300001", store: "C-1", status: models.SellerStatusProduction, qty: []int{1, 1}})
 	g := fx.seed(t, journeySeed{code: "300002", store: "C-2", status: models.SellerStatusProduction, qty: []int{1}})
 	u := fx.seed(t, journeySeed{code: "300003", store: "C-3", status: models.SellerStatusProduction, qty: []int{1}})
-	fx.db.Model(g).Update("external_label_url", "https://file.gkelogistics.com/l.pdf")
-	fx.db.Model(u).Update("external_label_url", oneDriveLabel)
+	fx.db.Model(g).Updates(map[string]interface{}{"external_label_url": "https://file.gkelogistics.com/l.pdf", "shipping_channel_id": gke.ID})
+	fx.db.Model(u).Update("external_label_url", oneDriveLabel) // legacy: link, no channel
 	backfill(t, fx.db)
 
 	export := func(f repositories.ChannelFilter) map[string]string {
@@ -296,8 +306,8 @@ func TestQCResults_ChannelFilterAndView(t *testing.T) {
 	plain := seedQCResultOrder(t, db, "40001", models.StatusQCPassed)
 	labelled := seedQCResultOrder(t, db, "40002", models.StatusQCPassed)
 	unknown := seedQCResultOrder(t, db, "40003", models.StatusQCPassed)
-	db.Model(labelled).Update("external_label_url", "https://file.gkelogistics.com/q.pdf")
-	db.Model(unknown).Update("external_label_url", oneDriveLabel)
+	db.Model(labelled).Updates(map[string]interface{}{"external_label_url": "https://file.gkelogistics.com/q.pdf", "shipping_channel_id": gke.ID})
+	db.Model(unknown).Update("external_label_url", oneDriveLabel) // legacy: link, no channel
 	backfill(t, db)
 
 	rows, _, total, err := qc.QCResults(repositories.QCResultFilter{State: "done", Channel: repositories.ChannelFilter{ID: &gke.ID}})
@@ -375,13 +385,15 @@ func channelSvc(db *gorm.DB) *ShippingChannelService {
 func strp(s string) *string { return &s }
 func boolp(b bool) *bool    { return &b }
 
-func TestShippingChannelService_CreateValidatesAndBackfills(t *testing.T) {
+// Creating a channel validates it — and, since 01/12/2026, assigns no order: a
+// new domain only serves the link check, it never moves a "Chưa rõ" order.
+func TestShippingChannelService_CreateValidates(t *testing.T) {
 	db, orders := newTrackingImportFixture(t)
 	_, _, _ = seedTestChannels(t, db)
 	svc := channelSvc(db)
 	o := seedLabelOrder(t, orders, "100001", "SO-A", oneDriveLabel)
 	backfill(t, db)
-	wantChannel(t, db, o.ID, nil, false, "OneDrive before its channel exists")
+	wantChannel(t, db, o.ID, nil, false, "legacy OneDrive order")
 
 	if _, err := svc.Create(Actor{ID: 2, Role: models.RoleDesigner}, ShippingChannelInput{Name: strp("X")}); status(err) != http.StatusForbidden {
 		t.Errorf("designer created a channel: %v", err)
@@ -404,15 +416,12 @@ func TestShippingChannelService_CreateValidatesAndBackfills(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	if saved.Name != "Bưu điện" || len(saved.Domains) != 1 || saved.Domains[0] != "1drv.ms" || !saved.IsActive {
-		t.Fatalf("saved = %+v", saved.ShippingChannel)
+		t.Fatalf("saved = %+v", saved)
 	}
-	if saved.BackfilledOrders != 1 {
-		t.Errorf("backfilled %d, want the OneDrive order", saved.BackfilledOrders)
-	}
-	wantChannel(t, db, o.ID, &saved.ShippingChannel, false, "OneDrive after its channel exists")
+	wantChannel(t, db, o.ID, nil, false, "still Chưa rõ after a channel with its domain exists")
 
 	list, err := svc.List(true)
-	if err != nil || len(list) != 4 || list[2].Name != "Bưu điện" || list[2].OrderCount != 1 {
+	if err != nil || len(list) != 4 || list[2].Name != "Bưu điện" || list[2].OrderCount != 0 {
 		t.Fatalf("list = %+v %v", list, err)
 	}
 }
@@ -426,7 +435,7 @@ func TestShippingChannelService_DefaultAndDelete(t *testing.T) {
 	the, gke, retired := seedTestChannels(t, db)
 	svc := channelSvc(db)
 	o := seedLabelOrder(t, orders, "100001", "SO-A", lblA)
-	backfill(t, db)
+	db.Model(o).Update("shipping_channel_id", gke.ID)
 
 	if _, err := svc.Update(opsActor(), the.ID, ShippingChannelInput{IsDefaultNoLabel: boolp(false)}); status(err) != http.StatusConflict {
 		t.Errorf("default unticked: %v", err)

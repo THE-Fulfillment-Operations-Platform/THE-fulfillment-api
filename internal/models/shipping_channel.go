@@ -28,13 +28,17 @@ type ShippingChannel struct {
 	// Color is a key of ShippingChannelColors, never a raw CSS value: the web owns
 	// the palette, so every key stays readable in light and dark mode.
 	Color string `json:"color" gorm:"size:20;not null;default:'slate'"`
-	// Domains are the label-link hosts that identify this channel's labels
-	// (gkelogistics.com). A link whose host equals or ends with ".<domain>" is
-	// this channel's — see ResolveShippingChannel.
+	// Domains are the label-link hosts of this channel's labels (gkelogistics.com).
+	// Since 01/12/2026 they never ASSIGN a channel (only the "Dịch vụ gửi" column
+	// or a pick does); they catch a mismatch — a link whose host equals or ends
+	// with ".<domain>" belongs to this channel, so an order stated as another
+	// channel is refused (services: channelRules.linkProblem).
 	Domains DomainList `json:"domains"`
-	// IsDefaultNoLabel marks THE channel used for orders without an outside label
-	// (THE). Exactly one live channel carries it: the service moves the flag
-	// rather than clearing it, and uniq_shipping_channels_default backs that up.
+	// IsDefaultNoLabel marks THE default channel (THE): an order whose "Dịch vụ
+	// gửi" is blank goes with it, and it never carries an outside label (FFM does
+	// not send labelled orders to THE). Exactly one live channel carries it: the
+	// service moves the flag rather than clearing it, and
+	// uniq_shipping_channels_default backs that up.
 	IsDefaultNoLabel bool `json:"is_default_no_label" gorm:"not null;default:false"`
 	// IsActive=false retires a channel without touching the orders that used it:
 	// it no longer auto-matches, is no longer offered in pickers and the import
@@ -169,33 +173,25 @@ func ChannelForLabelHost(channels []ShippingChannel, host string) *ShippingChann
 	return best
 }
 
-// ResolveShippingChannel is THE rule deciding an order's channel. Every path
-// that creates an order or changes its label link goes through it (via
-// services.channelRules), and so does the start-up backfill:
+// ResolveShippingChannel is THE rule deciding a new order's channel (Nghĩa,
+// 01/12/2026: one source, no guessing). Every path that creates an order goes
+// through it (via services.channelRules), and so does the start-up backfill:
 //
-//	(a) explicitID set (import column "Dịch vụ gửi", a pick on the scan screen or
-//	    the order page) → that channel, explicit=true;
-//	(b) else no outside label → the default no-label channel (THE);
-//	(c) else the label link's host equals / ends with a channel's domain → it;
-//	(d) else nil — "Chưa rõ đơn vị gửi".
+//	(a) explicitID set ("Dịch vụ gửi" column, a pick in "Tạo đơn lẻ", the scan
+//	    screen or the order page) → that channel, explicit=true;
+//	(b) else → the default channel (THE), explicit=false;
+//	(c) no default configured → nil.
 //
-// channels is the ACTIVE list; the caller has already checked that explicitID
-// names an active channel. An explicit value is never recomputed: callers that
-// see shipping_channel_explicit=true leave the order alone.
-func ResolveShippingChannel(channels []ShippingChannel, explicitID *uint, labelURL string) (id *uint, explicit bool) {
+// The label link never decides or changes it: a link is only CHECKED against
+// the channel (services: channelRules.linkProblem). channels is the ACTIVE list;
+// the caller has already checked that explicitID names an active channel.
+func ResolveShippingChannel(channels []ShippingChannel, explicitID *uint) (id *uint, explicit bool) {
 	if explicitID != nil {
 		v := *explicitID
 		return &v, true
 	}
-	if strings.TrimSpace(labelURL) == "" {
-		if def := DefaultNoLabelChannel(channels); def != nil {
-			v := def.ID
-			return &v, false
-		}
-		return nil, false
-	}
-	if c := ChannelForLabelHost(channels, LabelURLHost(labelURL)); c != nil {
-		v := c.ID
+	if def := DefaultNoLabelChannel(channels); def != nil {
+		v := def.ID
 		return &v, false
 	}
 	return nil, false
