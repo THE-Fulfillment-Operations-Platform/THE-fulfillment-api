@@ -416,9 +416,9 @@ const (
 // workshop's template (and of "Xuất theo mẫu import").
 var orderImportTemplateNotes = map[string]string{
 	orderImportLabelHeader: "Tuỳ chọn: link PDF label mua ở hãng ngoài (http:// hoặc https://), một link cho cả đơn. " +
-		"Đơn có link label GKE thì cột Dịch vụ gửi để trống cũng tự nhận GKE.",
+		"Đơn có link label thì cột Dịch vụ gửi phải ghi tên hãng của label (vd GKE) — để trống hoặc ghi THE thì cả đơn bị báo lỗi.",
 	orderImportChannelHeader: "Tuỳ chọn. Để trống = đơn vị mặc định trong Cài đặt → Đơn vị gửi (hiện là THE); " +
-		"đơn có link label GKE thì tự nhận GKE. Có ghi thì phải đúng tên trong danh sách Đơn vị gửi (vd THE, GKE). " +
+		"đơn đi hãng khác ghi tên hãng, vd GKE — đúng tên trong danh sách Đơn vị gửi. Link label không tự đổi đơn vị gửi. " +
 		"Một giá trị cho cả đơn — các dòng cùng ORDER ID ghi giống nhau (hoặc chỉ ghi ở dòng đầu).",
 }
 
