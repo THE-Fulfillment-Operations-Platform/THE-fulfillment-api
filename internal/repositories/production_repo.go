@@ -986,6 +986,23 @@ func (r *BatchRepository) HardDeleteBatchItems(batchIDs []uint) error {
 	return r.db.Unscoped().Where("batch_id IN ?", batchIDs).Delete(&models.BatchItem{}).Error
 }
 
+// HardDeletePendingBatchItems là HardDeleteBatchItems cho MỘT VÀI phần của một
+// batch ("Bỏ khỏi batch", anh Kiên 01/12): xoá thật (Unscoped) đúng lý do ở trên
+// — để lại dòng xoá mềm thì lần gom batch sau đụng idx_item_material_attempt. Điều
+// kiện lặp lại cửa chặn ngay trong câu lệnh (đúng batch, còn PENDING, chưa ghi
+// bỏ), nên một phần vừa bị đẩy sang "Đã in" giữa lúc đọc và lúc xoá không bao giờ
+// bị xoá; caller so RowsAffected với số phần định xoá để biết mình tới sau.
+func (r *BatchRepository) HardDeletePendingBatchItems(batchID uint, ids []uint) (int64, error) {
+	ids = dedupeIDs(ids)
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	res := r.db.Unscoped().
+		Where("batch_id = ? AND id IN ? AND status = ? AND scrapped_at IS NULL", batchID, ids, models.StatusPending).
+		Delete(&models.BatchItem{})
+	return res.RowsAffected, res.Error
+}
+
 // SoftDeleteLinks removes the batches' print/cut links. Soft delete is safe
 // here: idx_batch_link_kind is partial on deleted_at IS NULL.
 func (r *BatchRepository) SoftDeleteLinks(batchIDs []uint) error {

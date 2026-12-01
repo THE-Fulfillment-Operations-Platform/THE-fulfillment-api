@@ -239,6 +239,28 @@ func (h *Handlers) DeleteBatch(c *gin.Context) {
 	response.OK(c, gin.H{"deleted": true})
 }
 
+// RemoveBatchItems bỏ một hoặc vài sản phẩm CHƯA sản xuất ra khỏi batch, trả
+// chúng về hàng chờ Tạo batch (anh Kiên 01/12). Delete thu nhỏ: cùng cửa chặn
+// "chưa sản xuất", không bỏ hết được (bỏ hết = Xoá batch) — xem
+// BatchService.RemoveItems.
+// POST /api/batches/:id/remove-items  {batch_item_ids: [...]}
+func (h *Handlers) RemoveBatchItems(c *gin.Context) {
+	id, ok := uintParam(c, "id")
+	if !ok {
+		return
+	}
+	var in services.RemoveBatchItemsInput
+	if !bindJSON(c, &in) {
+		return
+	}
+	res, err := h.svc.Batch.RemoveItems(actor(c), id, in)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
 // UpdateBatchStatus moves a batch through Pending/Đã in/Đã cắt/Đã QC.
 // PATCH /api/batches/:id/status
 func (h *Handlers) UpdateBatchStatus(c *gin.Context) {

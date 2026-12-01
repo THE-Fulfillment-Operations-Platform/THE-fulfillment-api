@@ -152,6 +152,8 @@ var routeCases = []routeCase{
 	{"POST", "/api/batches/auto", oDesignOps, nil},
 	{"PUT", "/api/batches/1/links", oDesignOps, nil},
 	{"DELETE", "/api/batches/1", oDesignOps, nil},
+	// Bỏ khỏi batch (anh Kiên 01/12): đúng đội được Xoá batch.
+	{"POST", "/api/batches/1/remove-items", oDesignOps, nil},
 	{"PATCH", "/api/batches/1/status", oProdOps, nil},
 	{"POST", "/api/batches/1/scrap", oScrap, nil},
 

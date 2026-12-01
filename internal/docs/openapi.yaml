@@ -958,6 +958,39 @@ paths:
       responses:
         '200': { description: Đã xoá }
         '422': { description: Batch đã vào sản xuất / đã đóng }
+  /api/batches/{id}/remove-items:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    post:
+      tags: [Batches]
+      summary: Bỏ một vài sản phẩm chưa sản xuất khỏi batch, trả về hàng chờ Tạo batch (OWNER/ADMIN/OPS/DESIGNER)
+      description: >-
+        Xoá batch thu nhỏ (anh Kiên 01/12). Cùng cửa chặn với DELETE: header
+        PENDING, chưa đóng, và từng phần được chọn chưa sản xuất (status PENDING,
+        chưa ghi bỏ). Phần bị bỏ xoá thật như DELETE — không tăng rework_count,
+        không ghi bỏ. Sản phẩm combo chỉ mất phần của NVL batch này và quay lại
+        hàng chờ Tạo batch của đúng NVL đó. Link in/cắt được gỡ khỏi sản phẩm bị
+        bỏ; link của batch giữ nguyên và kết quả trả production_files_stale=true
+        để UI nhắc nộp lại bộ file. STT tự đánh lại (không lưu DB). Không bỏ hết
+        được: còn lại 0 sản phẩm thì 422, dùng DELETE (Xoá batch). Nhật ký
+        BATCH_REMOVE_ITEMS ghi người làm, mã batch, mã sản phẩm, link.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [batch_item_ids]
+              properties:
+                batch_item_ids:
+                  type: array
+                  items: { type: integer }
+                  description: id của các phần (BatchItem.id — trường `id` của items[] ở GET /api/batches/{id})
+      responses:
+        '200': { description: 'batch_code, removed, item_codes, order_item_ids, remaining, production_files_stale, warning' }
+        '400': { description: Chưa chọn sản phẩm nào }
+        '403': { description: Không có quyền thao tác màn Batch }
+        '409': { description: Phần không còn trong batch / batch vừa đổi — tải lại }
+        '422': { description: Batch đã vào sản xuất / đã đóng / có phần đã sản xuất (dùng QC không đạt → Làm lại) / bỏ hết (dùng Xoá batch) }
   /api/batches/{id}/links:
     parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
     put:

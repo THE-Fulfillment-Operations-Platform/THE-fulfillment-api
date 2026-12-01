@@ -457,6 +457,9 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 		// mistaken one. The service only ever deletes a batch production has not
 		// touched, so this is "undo create", not data destruction.
 		batches.DELETE("/:id", batchManage, h.DeleteBatch)
+		// Bỏ khỏi batch: xoá batch thu nhỏ cho một vài mã chưa sản xuất (anh Kiên
+		// 01/12) — cùng đội, cùng quyền với xoá.
+		batches.POST("/:id/remove-items", batchManage, h.RemoveBatchItems)
 		batches.PATCH("/:id/status", perm(manage(models.FeatProduction)), h.UpdateBatchStatus)
 		// Huỷ batch: ngược lại với xoá. Xoá là undo của lệnh gom (chưa ai đụng
 		// vào, xoá sạch dấu vết); huỷ là ghi nhận một tấm đã in/cắt hỏng thật.
