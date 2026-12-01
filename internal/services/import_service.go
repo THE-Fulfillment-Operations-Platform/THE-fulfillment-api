@@ -94,11 +94,17 @@ type ImportRow struct {
 	// and left "ShippingPhone" empty does not ship a parcel with no phone number.
 	PhoneAlt string `json:"Phone"`
 	Note     string `json:"Note"`
-	// ShippingChannel is the optional "Dịch vụ gửi" column: a channel name from
-	// the "Đơn vị gửi" list, stated for the whole order. Blank = the rule decides
-	// (no outside label → THE). Ignored on a seller's own upload — the forwarder
-	// is the workshop's business (see previewSellerRows).
+	// ShippingChannel is the "Dịch vụ gửi" column: a channel name from the "Đơn
+	// vị gửi" list, stated for the whole order. REQUIRED on the workshop's own
+	// imports since 01/12/2026 (the column must exist and every order must name
+	// one — checkChannelColumn / orderChannelErrors). Ignored on a seller's own
+	// upload, where the rule decides (no outside label → THE): the forwarder is
+	// the workshop's business (see previewSellerRows).
 	ShippingChannel string `json:"ShippingChannel"`
+	// channelColumn: the JSON object this row came from had a "Dịch vụ gửi" key
+	// (any spelling headerToField knows), blank or not. The paste/JSON path has no
+	// header row, so this is how it says "the column is there". Not serialised.
+	channelColumn bool
 }
 
 // RecipientPhone is the one phone number the order carries: "ShippingPhone" when
@@ -125,6 +131,9 @@ func (r *ImportRow) UnmarshalJSON(b []byte) error {
 		fn, ok := headerToField[headerKey(k)]
 		if !ok {
 			continue
+		}
+		if fn.id == fChannel {
+			r.channelColumn = true
 		}
 		var s string
 		if err := json.Unmarshal(v, &s); err != nil {
@@ -384,9 +393,18 @@ var orderImportTemplateHeaders = []string{
 	"ShippingPhone", "Note", orderImportChannelHeader,
 }
 
-// orderImportChannelHeader is the optional "Dịch vụ gửi" column, last so the
-// seller's copy of the template can simply drop it (SellerOrderImportTemplateXLSX).
+// orderImportChannelHeader is the "Dịch vụ gửi" column — required on the
+// workshop's imports — last so the seller's copy of the template can simply drop
+// it (SellerOrderImportTemplateXLSX).
 const orderImportChannelHeader = "Dịch vụ gửi"
+
+// orderImportChannelNote is the Excel note on that header cell of the workshop's
+// template (and of "Xuất theo mẫu import").
+const orderImportChannelNote = "Bắt buộc: ghi đúng tên đơn vị gửi trong Cài đặt → Đơn vị gửi (vd THE, GKE). " +
+	"Một giá trị cho cả đơn — các dòng cùng ORDER ID ghi giống nhau (hoặc chỉ ghi ở dòng đầu)."
+
+// orderImportTemplateNotes are the header notes of the workshop's template.
+var orderImportTemplateNotes = map[string]string{orderImportChannelHeader: orderImportChannelNote}
 
 // orderImportTemplateSample gives two rows of ONE order (same ORDER ID = one
 // order, two products): a one-sided product (front only) and a two-sided one
@@ -395,12 +413,12 @@ var orderImportTemplateSample = [][]string{
 	{"SELLER01", "acc-001", "Etsy-Demo", "2026-08-20", "John Doe", "12 Main St", "", "Austin", "TX", "73301", "US",
 		"Etsy-9001", "WOOD-01", "IMG-9001", "1",
 		"https://designs.example.com/9001-front.png", "", "https://mockups.example.com/etsy-9001-1.png", "Hello",
-		"+1900000000", "First order", ""},
+		"+1900000000", "First order", "THE"},
 	{"SELLER01", "acc-001", "Etsy-Demo", "2026-08-20", "John Doe", "12 Main St", "", "Austin", "TX", "73301", "US",
 		"Etsy-9001", "MICA-02", "IMG-9002", "2",
 		"https://designs.example.com/9002-front.png", "https://designs.example.com/9002-back.png",
 		"https://mockups.example.com/etsy-9001-2.png", "",
-		"+1900000000", "", ""},
+		"+1900000000", "", "THE"},
 }
 
 // orderImportTemplateWidths sets per-column Excel widths (in characters): wide for
@@ -419,7 +437,7 @@ var orderImportTemplateWidths = []float64{
 // — and the Vietnamese header "Mã ảnh" needs no BOM, so nothing comes out garbled.
 func (s *ImportService) OrderImportTemplateXLSX() ([]byte, string, error) {
 	grid := append([][]string{orderImportTemplateHeaders}, orderImportTemplateSample...)
-	data, err := buildTemplateXLSX("Đơn hàng", grid, orderImportTemplateWidths)
+	data, err := buildTemplateXLSXWithNotes("Đơn hàng", grid, orderImportTemplateWidths, orderImportTemplateNotes)
 	if err != nil {
 		return nil, "", err
 	}
@@ -797,6 +815,9 @@ func (s *ImportService) Preview(actor Actor, sellerID uint, source, filename str
 	if err := checkImportShape(rows, hdr); err != nil {
 		return nil, err
 	}
+	if err := checkChannelColumn(actor, rows, hdr); err != nil {
+		return nil, err
+	}
 	skus, err := s.skuInfoForRows(rows)
 	if err != nil {
 		return nil, apperr.Internal("could not look up SKUs").Wrap(err)
@@ -809,6 +830,27 @@ func (s *ImportService) Preview(actor Actor, sellerID uint, source, filename str
 	res.Warnings = append(append([]models.ImportError{}, file.warnings...), res.Warnings...)
 	res.Headers = hdr
 	return res, nil
+}
+
+// msgChannelColumnMissing is the whole-file error of a workshop import without
+// the "Dịch vụ gửi" column.
+const msgChannelColumnMissing = `File thiếu cột "Dịch vụ gửi" — thêm cột này, ghi đúng tên đơn vị trong Cài đặt → Đơn vị gửi (vd THE, GKE)`
+
+// checkChannelColumn: a workshop import (anyone but the seller themselves) must
+// carry the "Dịch vụ gửi" column — anh Kiên 01/12/2026: every order states its
+// forwarder. Like a missing required column, an absent one is said once for the
+// file instead of once per order. "Present" = the header row has it (file
+// upload), or a pasted/JSON row has the key, or a row filled it.
+func checkChannelColumn(actor Actor, rows []ImportRow, hdr HeaderReport) error {
+	if actor.Role == models.RoleSeller || hdr.Has(fChannel) {
+		return nil
+	}
+	for _, row := range rows {
+		if row.channelColumn || strings.TrimSpace(row.ShippingChannel) != "" {
+			return nil
+		}
+	}
+	return apperr.BadRequest(msgChannelColumnMissing)
 }
 
 // checkImportShape rejects a file that cannot be previewed at all.
@@ -911,7 +953,7 @@ func (s *ImportService) previewSellerRows(actor Actor, seller repositories.Selle
 			rows[i].Row.ShippingChannel = ""
 		}
 	}
-	channelErrs, err := s.orderChannelErrors(rows)
+	channelErrs, err := s.orderChannelErrors(rows, actor.Role != models.RoleSeller)
 	if err != nil {
 		return nil, err
 	}
@@ -1063,6 +1105,8 @@ const (
 	codeChannelUnknown  = "CHANNEL_UNKNOWN"
 	codeChannelInactive = "CHANNEL_INACTIVE"
 	codeChannelConflict = "CHANNEL_CONFLICT"
+	// codeChannelMissing: a workshop import left every row of the order blank.
+	codeChannelMissing = "CHANNEL_MISSING"
 )
 
 // orderChannelErrors checks the "Dịch vụ gửi" column order by order: rows
@@ -1070,9 +1114,11 @@ const (
 // line number, the error for EVERY row of an order whose cells name an unknown
 // or retired channel, or disagree with each other — refusing only the bad row
 // would commit the order without that line, or with a channel nobody stated.
-// Blank cells do not count: order-level columns are often filled on the first
-// row only. Nothing to check (no cell filled) = no database read.
-func (s *ImportService) orderChannelErrors(rows []numberedRow) (map[int]models.ImportError, error) {
+// required (a workshop import): an order whose rows are ALL blank is refused
+// too (CHANNEL_MISSING). Blank cells next to a filled one do not count: order-
+// level columns are often filled on the first row only. Not required and no
+// cell filled = no database read.
+func (s *ImportService) orderChannelErrors(rows []numberedRow, required bool) (map[int]models.ImportError, error) {
 	out := map[int]models.ImportError{}
 	filled := false
 	for _, nr := range rows {
@@ -1081,7 +1127,7 @@ func (s *ImportService) orderChannelErrors(rows []numberedRow) (map[int]models.I
 			break
 		}
 	}
-	if !filled {
+	if !filled && !required {
 		return out, nil
 	}
 	rules, err := loadChannelRules(s.repo)
@@ -1124,6 +1170,16 @@ func (s *ImportService) orderChannelErrors(rows []numberedRow) (map[int]models.I
 	for _, key := range keys {
 		st := byOrder[key]
 		code, msg := st.code, st.bad
+		if msg == "" && required && len(st.names) == 0 {
+			for _, nr := range st.rows {
+				out[nr.Number] = models.ImportError{
+					RowNumber: nr.Number, StoreOrderID: nr.Row.StoreOrderID, SKU: nr.Row.SKU,
+					Field: "Dịch vụ gửi", ErrorCode: codeChannelMissing, Message: "Chưa điền Dịch vụ gửi",
+					Suggestion: "Ghi tên đơn vị gửi trong Cài đặt → Đơn vị gửi (vd THE, GKE) — bắt buộc với mọi đơn",
+				}
+			}
+			continue
+		}
 		if msg == "" && len(st.names) > 1 {
 			list := make([]string, 0, len(st.names))
 			for _, n := range st.names {
@@ -1143,7 +1199,7 @@ func (s *ImportService) orderChannelErrors(rows []numberedRow) (map[int]models.I
 			out[nr.Number] = models.ImportError{
 				RowNumber: nr.Number, StoreOrderID: nr.Row.StoreOrderID, SKU: nr.Row.SKU,
 				Field: "Dịch vụ gửi", ErrorCode: code, Message: m,
-				Suggestion: "Ghi đúng tên trong Cài đặt → Đơn vị gửi (mọi dòng của đơn ghi giống nhau), hoặc để trống để hệ thống tự chọn",
+				Suggestion: "Ghi đúng tên trong Cài đặt → Đơn vị gửi (vd THE, GKE); các dòng cùng ORDER ID ghi giống nhau, hoặc chỉ ghi ở dòng đầu",
 			}
 		}
 	}

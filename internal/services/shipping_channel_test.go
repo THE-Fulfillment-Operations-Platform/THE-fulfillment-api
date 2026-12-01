@@ -16,14 +16,15 @@ import (
 const oneDriveLabel = "https://1drv.ms/b/s!AbCdEf"
 
 // seedTestChannels creates the two channels the migration seeds (THE default,
-// GKE by gkelogistics.com) plus a retired one.
+// GKE by gkelogistics.com) plus a retired one — reusing a channel of that name
+// the fixture already has (newImportDB seeds THE).
 func seedTestChannels(t *testing.T, db *gorm.DB) (the, gke, retired *models.ShippingChannel) {
 	t.Helper()
 	the = &models.ShippingChannel{Name: "THE", Color: "blue", Domains: models.DomainList{}, IsDefaultNoLabel: true, IsActive: true, SortOrder: 10}
 	gke = &models.ShippingChannel{Name: "GKE", Color: "orange", Domains: models.DomainList{"gkelogistics.com"}, IsActive: true, SortOrder: 20}
 	retired = &models.ShippingChannel{Name: "Cũ", Color: "slate", Domains: models.DomainList{"old-forwarder.com"}, IsActive: true, SortOrder: 30}
 	for _, c := range []*models.ShippingChannel{the, gke, retired} {
-		if err := db.Create(c).Error; err != nil {
+		if err := db.Where("name = ?", c.Name).FirstOrCreate(c).Error; err != nil {
 			t.Fatalf("seed channel %s: %v", c.Name, err)
 		}
 	}

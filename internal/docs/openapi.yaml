@@ -411,6 +411,11 @@ paths:
         trả `sellers[]`, mỗi seller một `import_job_id`, commit từng job qua
         /api/orders/import/commit. Dòng không khớp seller nào nằm trong `errors`
         (SELLER_MISSING / SELLER_UNKNOWN / SELLER_AMBIGUOUS) và không thuộc job nào.
+        Cột "Dịch vụ gửi" BẮT BUỘC (từ 01/12/2026, mọi lần import của xưởng; seller
+        tự tải lên thì bỏ qua cột này): file không có cột → 400 cả file; đơn không
+        dòng nào ghi → lỗi CHANNEL_MISSING cả đơn; tên lạ / ngừng dùng / các dòng
+        ghi khác nhau → CHANNEL_UNKNOWN / CHANNEL_INACTIVE / CHANNEL_CONFLICT.
+        Giá trị từ file là đơn vị chọn hẳn (explicit).
       requestBody:
         content:
           application/json:

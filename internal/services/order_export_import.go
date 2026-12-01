@@ -50,7 +50,7 @@ func (s *OrderService) ExportItemsAsImportXLSX(actor Actor, f repositories.ItemF
 	for _, it := range rows {
 		grid = append(grid, importTemplateRow(&it, channels))
 	}
-	data, err := buildTemplateXLSX("Đơn hàng", grid, orderImportTemplateWidths)
+	data, err := buildTemplateXLSXWithNotes("Đơn hàng", grid, orderImportTemplateWidths, orderImportTemplateNotes)
 	if err != nil {
 		return nil, "", err
 	}
@@ -58,16 +58,18 @@ func (s *OrderService) ExportItemsAsImportXLSX(actor Actor, f repositories.ItemF
 }
 
 // importTemplateRow is one item in orderImportTemplateHeaders order.
-// "Dịch vụ gửi" carries the channel only when someone STATED it: a derived one
-// (THE for no label, GKE from the link host) is re-derived on import, and writing
-// it would turn it into a stated value on the recreated order.
+// "Dịch vụ gửi" is the order's EFFECTIVE channel — stated or derived — because
+// the column is required on re-import (01/12/2026): a blank cell would refuse
+// the order. It stays blank only for "Chưa rõ" (no channel), which the re-import
+// then reports as CHANNEL_MISSING — someone has to decide it. The recreated
+// order holds the channel as stated (explicit).
 func importTemplateRow(it *models.OrderItem, channels map[uint]models.ShippingChannel) []string {
 	o := it.Order
 	if o == nil {
 		o = &models.Order{}
 	}
 	channel := ""
-	if o.ShippingChannelExplicit && o.ShippingChannelID != nil {
+	if o.ShippingChannelID != nil {
 		channel = channels[*o.ShippingChannelID].Name
 	}
 	qty := it.Quantity

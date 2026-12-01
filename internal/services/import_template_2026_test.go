@@ -35,7 +35,7 @@ func gridWith(overrides map[string]string) [][]string {
 		"ORDER ID": "ETSY-1", "MÃ SKU": "TESTSKU", "Mã ảnh (nếu có)": "IMG-1", "SỐ LƯỢNG": "2",
 		"DESIGN ORDER": "https://d.example.com/f.png", "designBack": "",
 		"Mockup": "https://m.example.com/1.png", "EngraveText (if have)": "Hello",
-		"ShippingPhone": "+1900000000", "Note": "rush",
+		"ShippingPhone": "+1900000000", "Note": "rush", "Dịch vụ gửi": "THE",
 	}
 	rowVals := make([]string, len(header))
 	for i, h := range header {
@@ -352,12 +352,12 @@ func templateRow(orderID, date, sellerRef string) ImportRow {
 		FrontDesign:  "https://example.com/design/" + orderID + ".png",
 		Mockup:       "https://example.com/" + orderID + ".png",
 		ShippingName: "Jane Doe", ShippingAddress1: "1 Main St", ShippingCountry: "US",
-		ShippingPhone: "+1900000000",
+		ShippingPhone: "+1900000000", ShippingChannel: "THE",
 	}
 }
 
 func fullHeader() HeaderReport {
-	return HeaderReport{Present: []string{fStoreOrd, fSKU, fQuantity, fShipName, fShipAddr1, fShipCntry, fOrderDate, fSellerRef, "ShippingPhone"}}
+	return HeaderReport{Present: []string{fStoreOrd, fSKU, fQuantity, fShipName, fShipAddr1, fShipCntry, fOrderDate, fSellerRef, "ShippingPhone", fChannel}}
 }
 
 // Committing a file onto the wrong seller creates real orders under an account
@@ -867,11 +867,14 @@ func TestPreviewToCommit_CarriesEveryFieldThroughStoredRows(t *testing.T) {
 // The file the customer actually sent — all 23 columns from their sheet, in
 // their order, including the two the system deliberately dropped (Phone folds
 // into ShippingPhone, ShippingEmail is gone). Nothing here may be a surprise on
-// the day they upload it.
+// the day they upload it — as the SELLER, on their own upload. The workshop
+// uploading the same sheet must first add "Dịch vụ gửi" (required on workshop
+// imports since 01/12/2026), and is told so once, for the whole file.
 func TestCustomerFileAsSent_ImportsWithNoBlockingErrors(t *testing.T) {
 	db := newImportDB(t)
 	svc := importSvc(db)
-	actor := Actor{ID: 1}
+	sellerID := uint(1)
+	actor := Actor{ID: 9, Role: models.RoleSeller, SellerID: &sellerID}
 
 	header := []string{
 		"Seller ID", "Account", "Shop name", "DATE", "name",
@@ -911,6 +914,11 @@ func TestCustomerFileAsSent_ImportsWithNoBlockingErrors(t *testing.T) {
 	}
 	if len(hdr.Retired) != 1 || hdr.Retired[0] != "ShippingEmail" {
 		t.Fatalf("retired report = %+v, want just [ShippingEmail]", hdr.Retired)
+	}
+
+	if _, err := svc.Preview(Actor{ID: 1, Role: models.RoleOps}, 1, "XLSX", "khach.xlsx", rows, hdr); err == nil ||
+		!strings.Contains(err.Error(), msgChannelColumnMissing) {
+		t.Fatalf("workshop upload without Dịch vụ gửi: %v, want the missing-column error", err)
 	}
 
 	prev, err := svc.Preview(actor, 1, "XLSX", "khach.xlsx", rows, hdr)

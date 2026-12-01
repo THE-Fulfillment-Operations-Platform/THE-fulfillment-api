@@ -16,6 +16,12 @@ import (
 // grid[0] is the header row; widths is applied left-to-right and may be shorter
 // than the column count (extra columns keep Excel's default width).
 func buildTemplateXLSX(sheet string, grid [][]string, widths []float64) ([]byte, error) {
+	return buildTemplateXLSXWithNotes(sheet, grid, widths, nil)
+}
+
+// buildTemplateXLSXWithNotes is buildTemplateXLSX plus an Excel note (the yellow
+// hover box) on the header cells named in notes — header label → note text.
+func buildTemplateXLSXWithNotes(sheet string, grid [][]string, widths []float64, notes map[string]string) ([]byte, error) {
 	f := excelize.NewFile()
 	defer func() { _ = f.Close() }()
 	if err := f.SetSheetName("Sheet1", sheet); err != nil {
@@ -58,6 +64,16 @@ func buildTemplateXLSX(sheet string, grid [][]string, widths []float64) ([]byte,
 		Freeze: true, YSplit: 1, TopLeftCell: "A2", ActivePane: "bottomLeft",
 	})
 	_ = f.AutoFilter(sheet, "A1:"+lastCol+itoa(len(grid)), []excelize.AutoFilterOptions{})
+	if len(grid) > 0 {
+		for i, h := range grid[0] {
+			if note, ok := notes[h]; ok {
+				cell, _ := excelize.CoordinatesToCellName(i+1, 1)
+				if err := f.AddComment(sheet, excelize.Comment{Cell: cell, Author: "FFM", Text: note, Width: 260, Height: 90}); err != nil {
+					return nil, apperr.Internal("could not write template note").Wrap(err)
+				}
+			}
+		}
+	}
 
 	buf, err := f.WriteToBuffer()
 	if err != nil {
