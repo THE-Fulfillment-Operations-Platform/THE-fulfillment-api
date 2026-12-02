@@ -118,6 +118,11 @@ func batchFilterFrom(c *gin.Context) repositories.BatchFilter {
 		// ?handover=done|pending — tách "Đã QC" theo đã bàn giao hết hay chưa. Đi kèm status=QC_PASSED.
 		// files / handover là tham số kiểu cũ (lựa chọn đơn), AND với ?status=.
 		Handover: c.Query("handover"),
+		// ?handed_over_from / ?handed_over_to — batch ĐÃ XUẤT KHO HẾT mà phần còn
+		// sống rời xưởng sau cùng trong khoảng đó, nửa mở (repositories BatchFilter.
+		// HandedOverFrom). Ngày trơn = 00:00 giờ xưởng (VN). Ô "Đã xuất kho" ở Tổng quan.
+		HandedOverFrom:   timeQueryPtr(c, "handed_over_from"),
+		HandedOverBefore: timeQueryPtr(c, "handed_over_to"),
 		// ?stage=A,B — chặng suy ra, loại trừ nhau (repositories/batch_stage.go), OR với
 		// nhau. Bảng sản xuất: mỗi cột một chặng.
 		Stages: stringListQuery(c, "stage"),

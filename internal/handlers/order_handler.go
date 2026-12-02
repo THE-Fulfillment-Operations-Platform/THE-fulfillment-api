@@ -257,8 +257,13 @@ func itemFilterFrom(c *gin.Context) repositories.ItemFilter {
 		// phút / đầu ngày kế tiếp theo giờ máy, utils/dateRange apiInstantBefore).
 		DateFrom:   timeQueryPtr(c, "date_from"),
 		DateBefore: timeQueryPtr(c, "date_to"),
-		SortBy:     c.Query("sort"),
-		SortDir:    c.Query("order"),
+		// Khoảng đơn xuất kho, nửa mở [handed_over_from, handed_over_to) — như
+		// /api/orders. Ngày trơn YYYY-MM-DD = 00:00 giờ xưởng (VN): ô "Đã xuất kho" ở
+		// Tổng quan gửi ngày VN, cận trên là ngày KẾ TIẾP.
+		HandedOverFrom:   timeQueryPtr(c, "handed_over_from"),
+		HandedOverBefore: timeQueryPtr(c, "handed_over_to"),
+		SortBy:           c.Query("sort"),
+		SortDir:          c.Query("order"),
 		// ?with_seller=1 — kèm seller của đơn. Mặc định tắt vì đó là một round
 		// trip nữa tới DB ở đầu kia internet, và phần lớn màn đọc /api/items
 		// (hàng chờ thiết kế, chọn hàng gom batch) không in tên seller. Màn Đơn

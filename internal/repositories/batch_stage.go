@@ -110,6 +110,8 @@ type BatchStageCount struct {
 
 // StageCounts đếm batch theo (trạng thái lưu, chặng) dưới bộ lọc f. Bỏ qua mọi
 // bộ lọc trạng thái/chặng/open của f — đếm là để biết MỖI chặng có bao nhiêu.
+// Khoảng xuất kho (HandedOverFrom/Before) thì GIỮ, như mọi bộ lọc khác: đang lọc
+// "xuất kho hôm nay" thì chỉ ba chặng Đã bàn giao / Đã gửi đi / Đã giao có số.
 // Một câu SELECT … GROUP BY.
 func (r *BatchRepository) StageCounts(f BatchFilter) ([]BatchStageCount, error) {
 	f.Status, f.Statuses, f.Stages, f.Files, f.Handover = "", nil, nil, "", ""

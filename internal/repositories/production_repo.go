@@ -67,6 +67,15 @@ type BatchFilter struct {
 	// "pending" = every other QC_PASSED batch (including a partly handed-off one).
 	// Combined with Status=QC_PASSED by the batch list; empty = plain status filter.
 	Handover string
+	// Khoảng "Đã xuất kho" (anh Kiên 02/12: "QC xong chưa hẳn đã là xong mà phải là
+	// xk sang THE"), NỬA MỞ [HandedOverFrom, HandedOverBefore). Đặt một trong hai là
+	// chỉ còn batch ĐÃ XUẤT KHO HẾT — chặng Đã bàn giao / Đã gửi đi / Đã giao
+	// (exportedBatchCond) — mà phần còn sống RỜI XƯỞNG SAU CÙNG (MAX handed_over_at
+	// của đơn, batchHandedOverAtSQL) rơi vào khoảng đó. Batch mới xuất một phần vẫn
+	// là "còn trong xưởng", không tính. Phần huỷ ở QC / dòng đơn huỷ không tính (như
+	// mọi chỗ khác dùng liveBatchPartsSQL). ?handed_over_from / ?handed_over_to.
+	HandedOverFrom   *time.Time
+	HandedOverBefore *time.Time
 	// Stages: chặng suy ra của batch (batch_stage.go), OR với nhau; AND với mọi bộ
 	// lọc khác. Các chặng loại trừ nhau nên mỗi cột của Bảng sản xuất là một chặng.
 	// Lọc chặng KHÔNG tự bỏ batch đã đóng: CLOSED chính là batch đã đóng.
@@ -85,15 +94,18 @@ const filesReadyCond = `batches.status = 'PENDING' AND batches.closed_at IS NULL
 	AND EXISTS (SELECT 1 FROM batch_links bl WHERE bl.batch_id = batches.id AND bl.kind = 'PRINT' AND bl.url <> '' AND bl.deleted_at IS NULL)
 	AND EXISTS (SELECT 1 FROM batch_links bl WHERE bl.batch_id = batches.id AND bl.kind = 'CUT' AND bl.url <> '' AND bl.deleted_at IS NULL)`
 
-// liveBatchPartsSQL selects the batch's parts that still count — the SQL twin of
-// activeBatchItems (not scrapped, order item not cancelled) plus orders cancelled
-// as a whole.
-const liveBatchPartsSQL = `SELECT 1 FROM batch_items bi
+// liveBatchPartsFrom is the FROM … WHERE of the batch's parts that still count —
+// the SQL twin of activeBatchItems (not scrapped, order item not cancelled) plus
+// orders cancelled as a whole. Aliases: bi (part), oi (order item), o (order).
+const liveBatchPartsFrom = `FROM batch_items bi
 	JOIN order_items oi ON oi.id = bi.order_item_id AND oi.deleted_at IS NULL
 	JOIN orders o ON o.id = oi.order_id AND o.deleted_at IS NULL
 	WHERE bi.batch_id = batches.id AND bi.deleted_at IS NULL AND bi.scrapped_at IS NULL
 	AND oi.cancellation_status NOT IN ('SELLER_CANCELLED', 'APPROVED')
 	AND o.review_status <> 'CANCELLED'`
+
+// liveBatchPartsSQL selects the batch's parts that still count (EXISTS form).
+const liveBatchPartsSQL = `SELECT 1 ` + liveBatchPartsFrom
 
 // handoverDoneCond is the SQL form of the web's "Đã bàn giao" batch badge: QC
 // done, at least one live part, and no live part whose order is still in the
@@ -101,6 +113,17 @@ const liveBatchPartsSQL = `SELECT 1 FROM batch_items bi
 var handoverDoneCond = `batches.status = 'QC_PASSED'
 	AND EXISTS (` + liveBatchPartsSQL + `)
 	AND NOT EXISTS (` + liveBatchPartsSQL + ` AND o.seller_status NOT IN ('HANDED_OFF', 'SHIPPED', 'DELIVERED'))`
+
+// exportedBatchCond: batch "Đã xuất kho" = đúng tập chặng HANDED_OFF + SHIPPED +
+// DELIVERED của batchStageSQL (chưa đóng, QC xong, mọi phần còn sống thuộc đơn đã
+// rời xưởng). Tổng quan đếm nó theo kỳ, màn Batch lọc nó bằng ?handed_over_from/_to.
+var exportedBatchCond = `batches.closed_at IS NULL AND ` + handoverDoneCond
+
+// batchHandedOverAtSQL: lúc batch xuất kho xong = lúc phần còn sống RỜI XƯỞNG SAU
+// CÙNG (MAX orders.handed_over_at — mốc đóng một lần khi đơn sang HANDED_OFF, xoá
+// khi THE huỷ label trả đơn về xưởng). Phần huỷ ở QC / dòng đơn huỷ không tính:
+// một tấm hỏng làm lại ở batch khác không giữ batch cũ "chưa xuất".
+const batchHandedOverAtSQL = `(SELECT MAX(o.handed_over_at) ` + liveBatchPartsFrom + `)`
 
 type BatchRepository struct{ db *gorm.DB }
 
@@ -345,6 +368,15 @@ func (r *BatchRepository) baseQuery(f BatchFilter) *gorm.DB {
 		q = q.Where(handoverDoneCond)
 	case "pending":
 		q = q.Where("batches.status = 'QC_PASSED' AND NOT (" + handoverDoneCond + ")")
+	}
+	if f.HandedOverFrom != nil || f.HandedOverBefore != nil {
+		q = q.Where(exportedBatchCond)
+		if f.HandedOverFrom != nil {
+			q = q.Where(batchHandedOverAtSQL+" >= ?", *f.HandedOverFrom)
+		}
+		if f.HandedOverBefore != nil {
+			q = q.Where(batchHandedOverAtSQL+" < ?", *f.HandedOverBefore)
+		}
 	}
 	if code := strings.TrimSpace(f.Code); code != "" {
 		q = q.Where("batches.id IN (?)", r.db.Model(&models.BatchItem{}).

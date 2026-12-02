@@ -85,3 +85,40 @@ func TestFormTimePtr_SameAsQuery(t *testing.T) {
 		t.Errorf("handed_over_to = %v, want %v", got, want)
 	}
 }
+
+// Ô "Đã xuất kho" ở Tổng quan (anh Kiên 02/12) gửi NGÀY VN trơn, cận trên là ngày
+// KẾ TIẾP: ?handed_over_from=2026-12-02&handed_over_to=2026-12-03 = [00:00 02/12,
+// 00:00 03/12) giờ xưởng, cho cả /api/items và /api/batches (cùng cách đọc với
+// /api/orders của màn Hành trình). Không gửi = không lọc.
+func TestListFilters_HandedOverRangeVN(t *testing.T) {
+	loc := services.AppLocation()
+	from := time.Date(2026, 12, 2, 0, 0, 0, 0, loc)
+	before := time.Date(2026, 12, 3, 0, 0, 0, 0, loc)
+	q := "status=HANDED_OVER&handed_over_from=2026-12-02&handed_over_to=2026-12-03"
+
+	it := itemFilterFrom(ctxWithQuery(q))
+	if it.HandedOverFrom == nil || !it.HandedOverFrom.Equal(from) || it.HandedOverBefore == nil || !it.HandedOverBefore.Equal(before) {
+		t.Errorf("items: from=%v before=%v", it.HandedOverFrom, it.HandedOverBefore)
+	}
+	if it.DateFrom != nil || it.DateBefore != nil {
+		t.Errorf("items: khoảng xuất kho không được lẫn sang ngày tạo: %v %v", it.DateFrom, it.DateBefore)
+	}
+	b := batchFilterFrom(ctxWithQuery("stage=HANDED_OFF,SHIPPED,DELIVERED&handed_over_from=2026-12-02&handed_over_to=2026-12-03"))
+	if b.HandedOverFrom == nil || !b.HandedOverFrom.Equal(from) || b.HandedOverBefore == nil || !b.HandedOverBefore.Equal(before) {
+		t.Errorf("batches: from=%v before=%v", b.HandedOverFrom, b.HandedOverBefore)
+	}
+	if loc.String() == "Asia/Ho_Chi_Minh" && !it.HandedOverFrom.Equal(time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)) {
+		t.Errorf("00:00 02/12 VN phải là 17:00Z 01/12: %v", it.HandedOverFrom)
+	}
+	// RFC3339 vẫn nhận (như các bộ lọc ngày khác).
+	r := itemFilterFrom(ctxWithQuery("handed_over_from=2026-12-01T17:00:00Z"))
+	if r.HandedOverFrom == nil || !r.HandedOverFrom.Equal(from) || r.HandedOverBefore != nil {
+		t.Errorf("RFC3339: from=%v before=%v", r.HandedOverFrom, r.HandedOverBefore)
+	}
+	if none := itemFilterFrom(ctxWithQuery("status=HANDED_OVER")); none.HandedOverFrom != nil || none.HandedOverBefore != nil {
+		t.Errorf("không gửi mà vẫn lọc: %v %v", none.HandedOverFrom, none.HandedOverBefore)
+	}
+	if none := batchFilterFrom(ctxWithQuery("handed_over_from=02/12/2026")); none.HandedOverFrom != nil {
+		t.Errorf("sai định dạng phải bỏ qua: %v", none.HandedOverFrom)
+	}
+}

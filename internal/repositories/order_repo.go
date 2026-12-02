@@ -830,6 +830,13 @@ type ItemFilter struct {
 	// apiInstantBefore).
 	DateFrom   *time.Time
 	DateBefore *time.Time
+	// Khoảng ĐƠN XUẤT KHO (orders.handed_over_at — mốc đơn rời xưởng sang THE, đóng
+	// một lần, xoá khi THE huỷ label trả đơn về xưởng), NỬA MỞ [HandedOverFrom,
+	// HandedOverBefore). Ô "Đã xuất kho" ở Tổng quan (anh Kiên 02/12) đếm và mở màn
+	// Đơn hàng bằng đúng cặp này (?handed_over_from / ?handed_over_to). Đơn chưa
+	// xuất kho (NULL) không bao giờ khớp. Dòng đã huỷ vẫn bị bỏ như mọi lọc khác.
+	HandedOverFrom   *time.Time
+	HandedOverBefore *time.Time
 	// Server-side sort. SortBy is whitelisted (see itemOrderClause); anything else
 	// falls back to the stable default (newest first). SortDir is asc|desc.
 	SortBy  string
@@ -1373,6 +1380,12 @@ func (r *OrderItemRepository) baseQuery(f ItemFilter) *gorm.DB {
 	}
 	if f.DateBefore != nil {
 		q = q.Where("order_items.created_at < ?", *f.DateBefore)
+	}
+	if f.HandedOverFrom != nil {
+		q = q.Where("orders.handed_over_at >= ?", *f.HandedOverFrom)
+	}
+	if f.HandedOverBefore != nil {
+		q = q.Where("orders.handed_over_at < ?", *f.HandedOverBefore)
 	}
 	return q
 }

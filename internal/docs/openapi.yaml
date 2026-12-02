@@ -699,6 +699,8 @@ paths:
           schema: { type: boolean }
         - { name: label, in: query, description: "yes = đơn đã có link label ngoài, no = chưa", schema: { type: string, enum: ["yes", "no"] } }
         - { name: channel, in: query, description: "Đơn vị gửi: id của đơn vị, hoặc unknown = chưa rõ (đơn chưa có đơn vị). Cũng áp cho /api/items/export.xlsx, /api/orders/export/import-template.xlsx và /api/qc/results", schema: { type: string } }
+        - { name: handed_over_from, in: query, schema: { type: string }, description: "Đơn XUẤT KHO (orders.handed_over_at) từ, >= (RFC3339; YYYY-MM-DD = 00:00 giờ VN). Ô Đã xuất kho ở Tổng quan, từ 02/12/2026" }
+        - { name: handed_over_to, in: query, schema: { type: string }, description: "Cận trên NỬA MỞ (<) của lúc xuất kho — client gửi ngày KẾ TIẾP" }
       description: >-
         Mỗi dòng kèm `batch_items[]` (các phần sản xuất, gồm cả phần đã huỷ có
         `scrapped_at`); mỗi phần có `batch_id` (id nội bộ, để dựng link
@@ -795,6 +797,8 @@ paths:
         - { name: sort, in: query, description: "newest (mặc định, id giảm dần) | oldest (id tăng dần — cột còn việc của Bảng sản xuất)", schema: { type: string, enum: [newest, oldest] } }
         - { name: batch, in: query, description: "ĐÚNG mã batch, có/không dấu #, không phân biệt hoa thường (\"102909\" = \"#102909\"; từ 23/11/2026 không còn khớp chuỗi con — tìm một phần mã dùng q)", schema: { type: string } }
         - { name: date_from, in: query, schema: { type: string }, description: "Ngày tạo batch, >= (RFC3339; YYYY-MM-DD = 00:00 giờ VN)" }
+        - { name: handed_over_from, in: query, schema: { type: string }, description: "Chỉ batch ĐÃ XUẤT KHO HẾT (chặng HANDED_OFF / SHIPPED / DELIVERED) mà sản phẩm còn sống rời xưởng SAU CÙNG (MAX orders.handed_over_at) >= mốc này (RFC3339; YYYY-MM-DD = 00:00 giờ VN). Phần huỷ ở QC / dòng đơn huỷ không tính. Ô Đã xuất kho ở Tổng quan, từ 02/12/2026; cũng áp cho stage-counts" }
+        - { name: handed_over_to, in: query, schema: { type: string }, description: "Cận trên NỬA MỞ (<) của lúc xuất kho xong — client gửi ngày KẾ TIẾP" }
         - { name: date_to, in: query, schema: { type: string }, description: "Cận trên NỬA MỞ (<) của ngày tạo — client gửi đầu phút / đầu ngày kế tiếp" }
         - { name: page, in: query, schema: { type: integer } }
         - { name: page_size, in: query, schema: { type: integer } }
