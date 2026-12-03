@@ -76,12 +76,24 @@ func (f *failingDeletes) Delete(ctx context.Context, key string) error {
 	return f.Store.Delete(ctx, key)
 }
 
+// setMessageAge: tin gửi cách đồng hồ của service (s.now) một khoảng age.
 func setMessageAge(t *testing.T, v *v2Fixture, msgID uint, age time.Duration) {
 	t.Helper()
+	setMessageSentAt(t, v, msgID, v.svc.now().Add(-age))
+}
+
+func setMessageSentAt(t *testing.T, v *v2Fixture, msgID uint, at time.Time) {
+	t.Helper()
 	if err := v.db.Model(&models.ChatMessage{}).Where("id = ?", msgID).
-		Update("created_at", time.Now().Add(-age)).Error; err != nil {
+		Update("created_at", at).Error; err != nil {
 		t.Fatal(err)
 	}
+}
+
+// vnTime: một mốc giờ VN, đổi về múi giờ máy (SQLite so thời gian dạng chuỗi —
+// mọi mốc trong test phải cùng múi).
+func vnTime(y int, m time.Month, d, h, min int) time.Time {
+	return time.Date(y, m, d, h, min, 0, 0, time.FixedZone("ICT", 7*60*60)).In(time.Local)
 }
 
 func exists(p string) bool {
@@ -96,6 +108,9 @@ func exists(p string) bool {
 func TestChatFiles_RetentionSweep(t *testing.T) {
 	v := newV2Fixture(t)
 	s := v.svc
+	// Đồng hồ cố định, đã qua mốc bật tính năng + 4 ngày: luật N ngày tính từ lúc gửi.
+	clock := vnTime(2026, 12, 20, 12, 0)
+	s.now = func() time.Time { return clock }
 	s.opts.FileRetention = 4 * 24 * time.Hour
 	c, _ := s.OpenDirect(v.ktv1, v.ktv2.ID)
 
@@ -241,5 +256,66 @@ func TestChatFiles_RetentionSweep(t *testing.T) {
 	s.opts.FileRetention = 4 * 24 * time.Hour
 	if n := s.SweepExpiredFiles(); n != 1 || exists(inStore(fr.StorageKey)) {
 		t.Fatalf("bật lại hạn giữ: xoá %d file", n)
+	}
+}
+
+// File gửi TRƯỚC mốc bật tính năng (03/12/2026 19:00 giờ VN) tính hạn 4 ngày từ
+// mốc chứ không từ lúc gửi — deploy xong không xoá ngay file cũ (home 03/12). File
+// gửi sau mốc theo luật 4 ngày kể từ lúc gửi như thường.
+func TestChatFiles_RetentionCountsFromLaunch(t *testing.T) {
+	v := newV2Fixture(t)
+	s := v.svc
+	s.opts.FileRetention = 4 * 24 * time.Hour
+	c, _ := s.OpenDirect(v.ktv1, v.ktv2.ID)
+
+	if want := vnTime(2026, 12, 3, 19, 0); !chatRetentionStart.Equal(want) {
+		t.Fatalf("mốc bật tính năng = %v, want 03/12/2026 19:00 giờ VN", chatRetentionStart)
+	}
+
+	send := func(name string, at time.Time) (fileKey string, attID uint) {
+		t.Helper()
+		a, err := s.UploadFile(v.ktv1, c.ID, name, []byte("PK "+name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := s.SendMessage(v.ktv1, c.ID, SendInput{AttachmentIDs: []uint{a.ID}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setMessageSentAt(t, v, m.ID, at)
+		row, _ := s.repo.Chat.AttachmentByID(a.ID)
+		return filepath.Join(v.dir, row.StorageKey), a.ID
+	}
+	oldPath, oldID := send("gui-20-11.zip", vnTime(2026, 11, 20, 9, 0)) // trước mốc
+	newPath, newID := send("gui-04-12.zip", vnTime(2026, 12, 4, 10, 0)) // sau mốc
+	isGone := func(p string, id uint) bool {
+		row, _ := s.repo.Chat.AttachmentByID(id)
+		return !exists(p) && row.ExpiredAt != nil
+	}
+	sweepAt := func(now time.Time) int {
+		s.now = func() time.Time { return now }
+		return s.SweepExpiredFiles()
+	}
+
+	// 03/12 19:05 (vừa deploy) và 05/12: file 20/11 đã quá 4 ngày tính từ lúc
+	// gửi nhưng mốc mới qua 1–2 ngày → giữ nguyên.
+	for _, now := range []time.Time{vnTime(2026, 12, 3, 19, 5), vnTime(2026, 12, 5, 12, 0), vnTime(2026, 12, 7, 18, 59)} {
+		if n := sweepAt(now); n != 0 || !exists(oldPath) {
+			t.Fatalf("now=%v: xoá %d file — file gửi trước mốc phải giữ tới 07/12 19:00", now, n)
+		}
+	}
+	// 07/12 20:00: mốc + 4 ngày đã qua → file 20/11 bị xoá; file 04/12 mới 3,4 ngày → còn.
+	if n := sweepAt(vnTime(2026, 12, 7, 20, 0)); n != 1 || !isGone(oldPath, oldID) {
+		t.Fatalf("07/12 20:00: xoá %d file, want đúng file 20/11", n)
+	}
+	if !exists(newPath) {
+		t.Fatal("file gửi 04/12 (sau mốc) bị xoá trước 4 ngày")
+	}
+	// File sau mốc: theo luật 4 ngày từ lúc gửi (04/12 10:00 → hạn 08/12 10:00).
+	if n := sweepAt(vnTime(2026, 12, 8, 9, 59)); n != 0 || !exists(newPath) {
+		t.Fatalf("08/12 09:59: file 04/12 chưa đủ 4 ngày mà bị xoá (%d)", n)
+	}
+	if n := sweepAt(vnTime(2026, 12, 8, 10, 1)); n != 1 || !isGone(newPath, newID) {
+		t.Fatalf("08/12 10:01: xoá %d file, want file 04/12", n)
 	}
 }

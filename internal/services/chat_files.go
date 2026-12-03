@@ -353,18 +353,33 @@ func (s *ChatService) SweepOrphanFiles() int {
 // chatExpireBatch: số dòng mỗi trang khi quét file hết hạn.
 const chatExpireBatch = 200
 
+// chatRetentionStart: MỐC bật tính năng tự xoá trên production — 03/12/2026
+// 19:00 giờ VN. Coi như hằng số (Go không có hằng time.Time); không đổi theo env.
+//
+// Đồng hồ giữ file của file gửi TRƯỚC mốc chạy từ mốc chứ không từ lúc gửi: hạn
+// xoá = max(lúc gửi, mốc) + hạn giữ. Lý do: xoá là không hoàn tác, nên lúc vừa
+// deploy KHÔNG được xoá ngay hàng loạt file chat cũ (gửi từ 17/11) — file cũ được
+// giữ thêm đủ hạn giữ (4 ngày) kể từ mốc để xưởng kịp tải về (home 03/12).
+// File gửi sau mốc theo đúng luật N ngày kể từ lúc gửi.
+var chatRetentionStart = time.Date(2026, 12, 3, 19, 0, 0, 0, time.FixedZone("ICT", 7*60*60))
+
 // SweepExpiredFiles xoá khỏi kho các file chat đã gửi quá FileRetention (anh Kiên
 // 03/12: "tự xoá file sau 4 ngày để đỡ nặng") rồi đánh dấu expired_at. Tin nhắn
-// giữ nguyên; web hiện "File đã tự xoá sau N ngày". Chỉ xoá khoá ghi trong bảng
-// chat_attachments (file gốc + ảnh nhỏ của chính nó) trong kho chat — không bao
-// giờ đụng file thiết kế, file sản xuất của batch, cache ảnh mockup hay label.
-// Xoá lỗi thì ghi log và để nguyên dòng: lần quét sau (mỗi giờ) thử lại.
-// Trả về số file đã xoá.
+// giữ nguyên; web hiện "File đã tự xoá sau N ngày". Hạn tính từ max(lúc gửi,
+// chatRetentionStart). Chỉ xoá khoá ghi trong bảng chat_attachments (file gốc +
+// ảnh nhỏ của chính nó) trong kho chat — không bao giờ đụng file thiết kế, file
+// sản xuất của batch, cache ảnh mockup hay label. Xoá lỗi thì ghi log và để
+// nguyên dòng: lần quét sau (mỗi giờ) thử lại. Trả về số file đã xoá.
 func (s *ChatService) SweepExpiredFiles() int {
 	if s.opts.Files == nil || s.opts.FileRetention <= 0 {
 		return 0
 	}
+	// Xoá khi max(lúc gửi, mốc) + hạn giữ < now, tức lúc gửi < before VÀ mốc <
+	// before. Mốc chưa qua đủ hạn giữ thì chưa file nào tới hạn.
 	before := s.now().Add(-s.opts.FileRetention)
+	if !chatRetentionStart.Before(before) {
+		return 0
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	done, failed := 0, 0
