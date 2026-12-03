@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,7 +44,7 @@ func (d *Disk) path(key string) (string, error) {
 	return filepath.Join(d.dir, clean), nil
 }
 
-func (d *Disk) Put(_ context.Context, key string, data []byte, _ string) error {
+func (d *Disk) Put(ctx context.Context, key string, r io.Reader, size int64, _ string) error {
 	p, err := d.path(key)
 	if err != nil {
 		return err
@@ -53,10 +54,35 @@ func (d *Disk) Put(_ context.Context, key string, data []byte, _ string) error {
 	}
 	// Ghi ra file tạm rồi đổi tên: tiến trình chết giữa chừng không để lại file cụt.
 	tmp := p + ".part"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(f, ctxReader{ctx, r})
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && size >= 0 && n != size {
+		err = fmt.Errorf("chatfiles: ghi %d/%d byte", n, size)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	return os.Rename(tmp, p)
+}
+
+// ctxReader dừng chép khi ctx hết hạn (file lớn, đĩa chậm).
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 func (d *Disk) Delete(_ context.Context, key string) error {

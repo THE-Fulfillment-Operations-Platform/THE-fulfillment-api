@@ -138,6 +138,10 @@ type Config struct {
 	SupabaseKey     string
 	ChatMinFreeMB   int
 	ChatFileURLTTLH int
+	// ChatFileRetentionDays: file đã gửi trong chat quá ngần này ngày thì tự xoá
+	// khỏi kho (tin nhắn giữ nguyên). Mặc định 4 (anh Kiên 03/12: "tự xoá file sau
+	// 4 ngày để đỡ nặng"); 0 = giữ mãi.
+	ChatFileRetentionDays int
 }
 
 // Load reads configuration from a .env file (if present) and the process
@@ -229,12 +233,17 @@ func Load() *Config {
 		ChatAllowSeller: getEnvAsBool("CHAT_ALLOW_SELLER", false),
 		ChatStorage:     strings.ToLower(getEnv("CHAT_STORAGE", "auto")),
 		ChatFilesDir:    getEnv("CHAT_FILES_DIR", "./data/chat"),
-		ChatFileMaxMB:   getEnvAsInt("CHAT_FILE_MAX_MB", 20),
+		// 100 MB/file (anh Kiên 03/12: "gửi file dung lượng tăng lên"). Prod lưu
+		// đĩa VPS và file tự xoá sau CHAT_FILE_RETENTION_DAYS, nên ổ không phình.
+		// Lưu Supabase gói Free thì trần cứng là 50 MB — đặt CHAT_FILE_MAX_MB=50.
+		ChatFileMaxMB:   getEnvAsInt("CHAT_FILE_MAX_MB", 100),
 		ChatFileBucket:  getEnv("CHAT_FILES_BUCKET", "chat"),
 		SupabaseURL:     getEnv("SUPABASE_URL", ""),
 		SupabaseKey:     firstNonEmpty(getEnv("SUPABASE_SERVICE_ROLE_KEY", ""), getEnv("SUPABASE_SERVICE_KEY", "")),
 		ChatMinFreeMB:   getEnvAsInt("CHAT_MIN_FREE_MB", 1024),
 		ChatFileURLTTLH: getEnvAsInt("CHAT_FILE_URL_TTL_HOURS", 12),
+
+		ChatFileRetentionDays: getEnvAsInt("CHAT_FILE_RETENTION_DAYS", 4),
 	}
 
 	// Credentials are what actually make the integration work; a TRACK24H_ENABLED
@@ -289,6 +298,13 @@ func Load() *Config {
 	if cfg.MaxBodyBytes <= 0 {
 		log.Printf("config: MAX_BODY_MB invalid (must be > 0); using 32")
 		cfg.MaxBodyBytes = 32 << 20
+	}
+	if cfg.ChatFileMaxMB <= 0 {
+		log.Printf("config: CHAT_FILE_MAX_MB invalid (must be > 0); using 100")
+		cfg.ChatFileMaxMB = 100
+	}
+	if cfg.ChatFileRetentionDays < 0 {
+		cfg.ChatFileRetentionDays = 0 // âm vô nghĩa; coi như tắt tự xoá
 	}
 
 	return cfg

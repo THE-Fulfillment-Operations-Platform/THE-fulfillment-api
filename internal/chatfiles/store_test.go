@@ -19,7 +19,7 @@ func TestDisk_PutLocateDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := d.Put(ctx, "c1/2026-11/ab.png", []byte("x"), "image/png"); err != nil {
+	if err := d.Put(ctx, "c1/2026-11/ab.png", strings.NewReader("x"), 1, "image/png"); err != nil {
 		t.Fatal(err)
 	}
 	p, redirect, err := d.Locate(ctx, "c1/2026-11/ab.png", time.Hour, "")
@@ -32,7 +32,7 @@ func TestDisk_PutLocateDelete(t *testing.T) {
 	if _, _, err := d.Locate(ctx, "../../etc/passwd", time.Hour, ""); err == nil {
 		t.Fatal("khoá ../ phải bị chặn")
 	}
-	if err := d.Put(ctx, "../thoat.txt", []byte("x"), ""); err == nil {
+	if err := d.Put(ctx, "../thoat.txt", strings.NewReader("x"), 1, ""); err == nil {
 		t.Fatal("ghi ra ngoài thư mục gốc phải bị chặn")
 	}
 	if err := d.Delete(ctx, "c1/2026-11/ab.png"); err != nil {
@@ -92,10 +92,10 @@ func TestSupabase_BucketUploadSign(t *testing.T) {
 
 	s := NewSupabase(srv.URL+"/", "sb_secret_test", "chat", 20<<20)
 	ctx := context.Background()
-	if err := s.Put(ctx, "c1/a b.pdf", []byte("%PDF"), "application/pdf"); err != nil {
+	if err := s.Put(ctx, "c1/a b.pdf", strings.NewReader("%PDF"), 4, "application/pdf"); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	if err := s.Put(ctx, "c1/c.pdf", []byte("%PDF"), "application/pdf"); err != nil {
+	if err := s.Put(ctx, "c1/c.pdf", strings.NewReader("%PDF"), 4, "application/pdf"); err != nil {
 		t.Fatalf("put 2: %v", err)
 	}
 	if calls["POST /storage/v1/bucket"] != 1 || calls["GET /storage/v1/bucket/chat"] != 1 {

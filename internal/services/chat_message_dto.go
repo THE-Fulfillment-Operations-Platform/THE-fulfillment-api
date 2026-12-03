@@ -30,6 +30,9 @@ type ChatAttachmentDTO struct {
 	URL         string `json:"url"`
 	ThumbURL    string `json:"thumb_url,omitempty"`
 	DownloadURL string `json:"download_url"`
+	// Expired: file đã tự xoá khỏi kho vì quá hạn giữ — không có URL nào, web
+	// hiện "File đã tự xoá sau N ngày" kèm tên + cỡ.
+	Expired bool `json:"expired,omitempty"`
 }
 
 // ChatReactionDTO: một cảm xúc và những ai đã thả.

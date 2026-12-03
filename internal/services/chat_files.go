@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"io"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -76,19 +77,50 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// UploadFile nhận một file cho cuộc convID (chưa gắn vào tin nào).
-func (s *ChatService) UploadFile(a Actor, convID uint, filename string, data []byte) (*ChatAttachmentDTO, error) {
+// FileRetentionDays: số ngày giữ file đã gửi; 0 = giữ mãi.
+func (s *ChatService) FileRetentionDays() int {
+	return int(s.opts.FileRetention / (24 * time.Hour))
+}
+
+// chatThumbSrcMax: ảnh nặng hơn thì không dựng ảnh nhỏ (phải nạp cả ảnh vào RAM
+// để giải mã) — khung chat dùng thẳng ảnh gốc.
+const chatThumbSrcMax = 40 << 20
+
+// CanUpload: kiểm quyền gửi file vào cuộc TRƯỚC khi nhận thân file, để người
+// không được gửi không đẩy được cả trăm MB lên máy chủ.
+func (s *ChatService) CanUpload(a Actor, convID uint) error {
 	if _, _, err := s.requireMember(a, convID); err != nil {
-		return nil, err
+		return err
 	}
 	if s.opts.Files == nil {
-		return nil, apperr.Forbidden("Chưa bật gửi file trong chat")
+		return apperr.Forbidden("Chưa bật gửi file trong chat")
 	}
-	if int64(len(data)) > s.opts.FileMaxBytes {
-		return nil, apperr.New(http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE",
-			fmt.Sprintf("File quá %d MB", s.opts.FileMaxBytes>>20))
+	return nil
+}
+
+// FileTooLarge: lỗi 413 chuẩn của chat (handler cũng dùng khi cắt luồng tải lên).
+func (s *ChatService) FileTooLarge() error {
+	return apperr.New(http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE",
+		fmt.Sprintf("File quá %d MB", s.opts.FileMaxBytes>>20))
+}
+
+// UploadFile nhận một file đã nằm trong RAM (file nhỏ, test).
+func (s *ChatService) UploadFile(a Actor, convID uint, filename string, data []byte) (*ChatAttachmentDTO, error) {
+	return s.UploadFileFrom(a, convID, filename, bytes.NewReader(data), int64(len(data)))
+}
+
+// UploadFileFrom nhận một file cho cuộc convID (chưa gắn vào tin nào). src đọc
+// lại được từ đầu (handler đưa file tạm trên đĩa), size là số byte của nó: file
+// được chép thẳng sang kho, không nạp cả file vào RAM (trừ ảnh ≤ 40 MB, cần giải
+// mã để dựng ảnh nhỏ).
+func (s *ChatService) UploadFileFrom(a Actor, convID uint, filename string, src io.ReadSeeker, size int64) (*ChatAttachmentDTO, error) {
+	if err := s.CanUpload(a, convID); err != nil {
+		return nil, err
 	}
-	if len(data) == 0 {
+	if size > s.opts.FileMaxBytes {
+		return nil, s.FileTooLarge()
+	}
+	if size <= 0 {
 		return nil, apperr.BadRequest("File rỗng")
 	}
 	name := cleanFileName(filename)
@@ -98,7 +130,12 @@ func (s *ChatService) UploadFile(a Actor, convID uint, filename string, data []b
 		return nil, apperr.New(http.StatusUnsupportedMediaType, "FILE_TYPE",
 			"Loại file này không gửi được trong chat (nhận ảnh, PDF, Word/Excel/PowerPoint, file nén, file thiết kế)")
 	}
-	sniffed := http.DetectContentType(data)
+	head := make([]byte, 512)
+	n, err := io.ReadFull(src, head)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return nil, apperr.BadRequest("Không đọc được file")
+	}
+	sniffed := http.DetectContentType(head[:n])
 	if i := strings.IndexByte(sniffed, ';'); i >= 0 {
 		sniffed = sniffed[:i]
 	}
@@ -121,7 +158,7 @@ func (s *ChatService) UploadFile(a Actor, convID uint, filename string, data []b
 		}
 		mimeType = "application/pdf"
 	}
-	if free := s.opts.Files.FreeBytes(); free >= 0 && free-int64(len(data)) < s.opts.MinFreeBytes {
+	if free := s.opts.Files.FreeBytes(); free >= 0 && free-size < s.opts.MinFreeBytes {
 		chatLog("từ chối file: ổ đĩa còn %d MB", free>>20)
 		return nil, apperr.New(http.StatusInsufficientStorage, "STORAGE_FULL",
 			"Ổ đĩa máy chủ sắp đầy, chưa nhận file được — báo kỹ thuật")
@@ -131,25 +168,38 @@ func (s *ChatService) UploadFile(a Actor, convID uint, filename string, data []b
 	base := fmt.Sprintf("c%d/%s/%s", convID, now.Format("2006-01"), randHex(12))
 	att := &models.ChatAttachment{
 		ConversationID: convID, UploaderID: a.ID, StorageKey: base + ext,
-		Name: name, Mime: mimeType, Size: int64(len(data)),
+		Name: name, Mime: mimeType, Size: size,
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	// File 100 MB lên Supabase cần cả phút; kho đĩa thì vài giây.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
+	rewind := func() error {
+		_, err := src.Seek(0, io.SeekStart)
+		return err
+	}
 	if kind == "image" {
-		if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+		if err := rewind(); err != nil {
+			return nil, apperr.BadRequest("Không đọc được file")
+		}
+		if cfg, _, err := image.DecodeConfig(src); err == nil {
 			att.Width, att.Height = cfg.Width, cfg.Height
 		}
 		// Ảnh lớn: thêm bản JPEG nhỏ cho khung chat (GIF giữ nguyên để còn động).
-		big := att.Width > chatThumbPx || att.Height > chatThumbPx || len(data) > 600<<10
-		if mimeType != "image/gif" && big {
-			if thumb, err := shrinkToJPEG(data, chatThumbPx); err == nil {
-				if err := s.opts.Files.Put(ctx, base+".thumb.jpg", thumb, "image/jpeg"); err == nil {
-					att.ThumbKey = base + ".thumb.jpg"
+		big := att.Width > chatThumbPx || att.Height > chatThumbPx || size > 600<<10
+		if mimeType != "image/gif" && big && size <= chatThumbSrcMax && rewind() == nil {
+			if data, err := io.ReadAll(io.LimitReader(src, size)); err == nil {
+				if thumb, err := shrinkToJPEG(data, chatThumbPx); err == nil {
+					if err := s.opts.Files.Put(ctx, base+".thumb.jpg", bytes.NewReader(thumb), int64(len(thumb)), "image/jpeg"); err == nil {
+						att.ThumbKey = base + ".thumb.jpg"
+					}
 				}
 			}
 		}
 	}
-	if err := s.opts.Files.Put(ctx, att.StorageKey, data, mimeType); err != nil {
+	if err := rewind(); err != nil {
+		return nil, apperr.BadRequest("Không đọc được file")
+	}
+	if err := s.opts.Files.Put(ctx, att.StorageKey, src, size, mimeType); err != nil {
 		chatLog("lưu file lỗi (%s): %v", s.opts.Files.Kind(), err)
 		if att.ThumbKey != "" {
 			_ = s.opts.Files.Delete(ctx, att.ThumbKey)
@@ -187,6 +237,13 @@ func (s *ChatService) fileURL(id uint, variant string, download bool) string {
 }
 
 func (s *ChatService) attachmentDTO(a models.ChatAttachment) ChatAttachmentDTO {
+	if a.ExpiredAt != nil {
+		// Đã tự xoá khỏi kho: còn tên + cỡ, không phát URL nào (bấm vào chỉ ra 404).
+		return ChatAttachmentDTO{
+			ID: a.ID, Name: a.Name, Mime: a.Mime, Size: a.Size, IsImage: isImageMime(a.Mime),
+			Width: a.Width, Height: a.Height, Expired: true,
+		}
+	}
 	d := ChatAttachmentDTO{
 		ID: a.ID, Name: a.Name, Mime: a.Mime, Size: a.Size, IsImage: isImageMime(a.Mime),
 		Width: a.Width, Height: a.Height,
@@ -230,7 +287,7 @@ func (s *ChatService) OpenFile(idParam, variant, expParam, sig string, download 
 		return nil, errChatFileSig
 	}
 	att, err := s.repo.Chat.AttachmentByID(uint(id64))
-	if err != nil {
+	if err != nil || att.ExpiredAt != nil {
 		return nil, errChatFileSig
 	}
 	key, mimeType := att.StorageKey, att.Mime
@@ -293,12 +350,90 @@ func (s *ChatService) SweepOrphanFiles() int {
 	return n
 }
 
-// StartJanitor chạy dọn file mồ côi mỗi giờ tới khi ctx xong.
+// chatExpireBatch: số dòng mỗi trang khi quét file hết hạn.
+const chatExpireBatch = 200
+
+// SweepExpiredFiles xoá khỏi kho các file chat đã gửi quá FileRetention (anh Kiên
+// 03/12: "tự xoá file sau 4 ngày để đỡ nặng") rồi đánh dấu expired_at. Tin nhắn
+// giữ nguyên; web hiện "File đã tự xoá sau N ngày". Chỉ xoá khoá ghi trong bảng
+// chat_attachments (file gốc + ảnh nhỏ của chính nó) trong kho chat — không bao
+// giờ đụng file thiết kế, file sản xuất của batch, cache ảnh mockup hay label.
+// Xoá lỗi thì ghi log và để nguyên dòng: lần quét sau (mỗi giờ) thử lại.
+// Trả về số file đã xoá.
+func (s *ChatService) SweepExpiredFiles() int {
+	if s.opts.Files == nil || s.opts.FileRetention <= 0 {
+		return 0
+	}
+	before := s.now().Add(-s.opts.FileRetention)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	done, failed := 0, 0
+	var after uint
+	for ctx.Err() == nil {
+		rows, err := s.repo.Chat.ExpiringAttachments(before, after, chatExpireBatch)
+		if err != nil {
+			chatLog("quét file hết hạn lỗi: %v", err)
+			break
+		}
+		for _, a := range rows {
+			after = a.ID
+			if err := s.opts.Files.Delete(ctx, a.StorageKey); err != nil {
+				failed++
+				chatLog("xoá file hết hạn %d lỗi (thử lại lần sau): %v", a.ID, err)
+				continue
+			}
+			if a.ThumbKey != "" {
+				if err := s.opts.Files.Delete(ctx, a.ThumbKey); err != nil {
+					failed++
+					chatLog("xoá ảnh nhỏ của file hết hạn %d lỗi (thử lại lần sau): %v", a.ID, err)
+					continue
+				}
+			}
+			if err := s.repo.Chat.MarkAttachmentExpired(a.ID, s.now()); err != nil {
+				failed++
+				chatLog("đánh dấu file hết hạn %d lỗi (thử lại lần sau): %v", a.ID, err)
+				continue
+			}
+			done++
+		}
+		if len(rows) < chatExpireBatch {
+			break
+		}
+	}
+	switch {
+	case failed > 0:
+		chatLog("đã tự xoá %d file gửi quá %d ngày, %d file lỗi (thử lại lần sau)", done, s.FileRetentionDays(), failed)
+	case done > 0:
+		chatLog("đã tự xoá %d file gửi quá %d ngày", done, s.FileRetentionDays())
+	}
+	return done
+}
+
+// janitorRun: một lượt dọn. Lỗi bất ngờ (panic) chỉ ghi log, không làm sập API.
+func (s *ChatService) janitorRun() {
+	defer func() {
+		if r := recover(); r != nil {
+			chatLog("dọn file chat panic: %v", r)
+		}
+	}()
+	s.SweepOrphanFiles()
+	s.SweepExpiredFiles()
+}
+
+// StartJanitor dọn file chat tới khi ctx xong: file tải lên mà không gửi (quá
+// 24 giờ) và file đã gửi quá hạn giữ. Chạy một lượt 5 phút sau khi khởi động
+// (deploy nhiều lần trong ngày không làm lỡ lượt), rồi mỗi giờ.
 func (s *ChatService) StartJanitor(ctx context.Context) {
 	if s.opts.Files == nil {
 		return
 	}
 	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Minute):
+			s.janitorRun()
+		}
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()
 		for {
@@ -306,7 +441,7 @@ func (s *ChatService) StartJanitor(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				s.SweepOrphanFiles()
+				s.janitorRun()
 			}
 		}
 	}()

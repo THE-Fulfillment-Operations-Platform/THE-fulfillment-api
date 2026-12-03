@@ -14,6 +14,7 @@ package chatfiles
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 )
 
@@ -24,8 +25,10 @@ var ErrNotFound = errors.New("chatfiles: not found")
 type Store interface {
 	// Kind: "disk" hoặc "supabase" (để log và báo cáo, không chứa bí mật).
 	Kind() string
-	// Put ghi (đè) một file.
-	Put(ctx context.Context, key string, data []byte, contentType string) error
+	// Put ghi (đè) một file, đọc r tới hết. size là số byte của r (-1 = không
+	// biết). Kho chép thẳng từ r, không nạp cả file vào RAM — file chat tới cả
+	// trăm MB.
+	Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error
 	// Delete xoá một file; không có thì thôi.
 	Delete(ctx context.Context, key string) error
 	// Locate cho biết cách phát file: đường dẫn trên đĩa (kho đĩa) hoặc URL ký

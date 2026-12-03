@@ -38,6 +38,11 @@ var (
 	manage = models.Manage
 )
 
+// chatUploadRoute: mẫu route (c.FullPath) của tải file chat — được giới hạn thân
+// request riêng (CHAT_FILE_MAX_MB) thay cho MAX_BODY_MB. Phải khớp route đăng ký
+// trong nhóm /api/chat bên dưới (test TestChatHTTP_BigUpload giữ hai chỗ khớp nhau).
+const chatUploadRoute = "/api/chat/conversations/:id/files"
+
 // New builds the configured Gin engine.
 func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engine {
 	if cfg.IsProduction() {
@@ -56,7 +61,11 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 	r.Use(middleware.RequestID())
 	r.Use(middleware.RequestLogger())
 	r.Use(middleware.CORS(cfg.CORSAllowedOrigins))
-	r.Use(middleware.BodyLimit(cfg.MaxBodyBytes))
+	// MAX_BODY_MB (32) cho mọi request; riêng tải file chat theo CHAT_FILE_MAX_MB
+	// (mặc định 100 MB) — handler đó ghi thẳng ra file tạm, không nạp vào RAM.
+	r.Use(middleware.BodyLimit(cfg.MaxBodyBytes, map[string]int64{
+		chatUploadRoute: h.ChatUploadBodyLimit(),
+	}))
 
 	// Health + docs (public). HEAD is registered too: uptime monitors and load
 	// balancers commonly probe with HEAD, which would otherwise 404.
@@ -136,7 +145,7 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 			chat.POST("/conversations/:id/read", h.ChatMarkRead)
 			chat.GET("/conversations/:id/messages", h.ChatListMessages)
 			chat.POST("/conversations/:id/messages", h.ChatSendMessage)
-			chat.POST("/conversations/:id/files", h.ChatUpload)
+			chat.POST("/conversations/:id/files", h.ChatUpload) // = chatUploadRoute
 			chat.PATCH("/messages/:id", h.ChatEditMessage)
 			chat.DELETE("/messages/:id", h.ChatRecallMessage)
 			chat.POST("/messages/:id/reactions", h.ChatReact)

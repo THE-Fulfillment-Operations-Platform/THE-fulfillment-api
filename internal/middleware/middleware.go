@@ -105,14 +105,25 @@ func Recovery() gin.HandlerFunc {
 // handlers and can take the whole server down. Requests that declare an
 // oversized Content-Length are refused up front; chunked/lying clients are cut
 // off mid-read by MaxBytesReader, which surfaces as a handler read/bind error.
-func BodyLimit(maxBytes int64) gin.HandlerFunc {
-	msg := fmt.Sprintf("Nội dung gửi lên vượt quá giới hạn %d MB", maxBytes>>20)
+//
+// perRoute raises (or lowers) the cap for specific routes, keyed by the gin
+// route pattern (c.FullPath(), e.g. "/api/chat/conversations/:id/files"). Those
+// handlers must stream the body rather than buffer it — the chat upload writes
+// it straight to a temp file.
+func BodyLimit(maxBytes int64, perRoute map[string]int64) gin.HandlerFunc {
+	msgFor := func(limit int64) string {
+		return fmt.Sprintf("Nội dung gửi lên vượt quá giới hạn %d MB", limit>>20)
+	}
 	return func(c *gin.Context) {
-		if c.Request.ContentLength > maxBytes {
-			response.AbortPayloadTooLarge(c, msg)
+		limit := maxBytes
+		if v, ok := perRoute[c.FullPath()]; ok && v > 0 {
+			limit = v
+		}
+		if c.Request.ContentLength > limit {
+			response.AbortPayloadTooLarge(c, msgFor(limit))
 			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 		c.Next()
 	}
 }

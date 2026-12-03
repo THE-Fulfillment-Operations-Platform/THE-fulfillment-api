@@ -132,7 +132,8 @@ func main() {
 	// minute and put them on the orders. Idle while the integration is off.
 	svc.Carrier.StartLastMilePoll(purgeCtx, time.Minute)
 
-	// Chat: dọn file tải lên mà không gửi (quá 24 giờ), mỗi giờ.
+	// Chat: dọn file tải lên mà không gửi (quá 24 giờ) và tự xoá file đã gửi quá
+	// CHAT_FILE_RETENTION_DAYS (mặc định 4 ngày), mỗi giờ.
 	svc.Chat.StartJanitor(purgeCtx)
 
 	// Evict mockup thumbnails nobody has looked at in a month, so the cache

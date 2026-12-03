@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -367,49 +369,123 @@ func (h *Handlers) ChatPresence(c *gin.Context) {
 	response.OK(c, d)
 }
 
+// chatMultipartSlack: phần khung multipart (ranh giới, header của phần file) cộng
+// thêm vào cỡ file tối đa khi chặn thân request.
+const chatMultipartSlack = 1 << 20
+
+// chatUploadReadTimeout: hạn đọc riêng cho một lần tải file chat. Máy chủ mặc
+// định cho 5 phút đọc một request (ReadTimeout); file 100 MB qua mạng xưởng
+// 2–3 Mbps cần lâu hơn.
+const chatUploadReadTimeout = 20 * time.Minute
+
+// ChatUploadBodyLimit: trần thân request của route tải file chat (router đặt
+// thay cho MAX_BODY_MB). 0 = chat tắt, dùng trần chung.
+func (h *Handlers) ChatUploadBodyLimit() int64 {
+	if !h.ChatEnabled() {
+		return 0
+	}
+	return h.chat().FileMaxBytes() + chatMultipartSlack
+}
+
 // ChatUpload: POST /api/chat/conversations/:id/files (multipart, trường "file").
+// Thân request được đọc theo luồng, chép thẳng ra file tạm trên đĩa rồi sang kho
+// — file 100 MB không bao giờ nằm cả trong RAM.
 func (h *Handlers) ChatUpload(c *gin.Context) {
 	id, ok := uintParam(c, "id")
 	if !ok {
 		return
 	}
-	max := h.chat().FileMaxBytes()
-	// Dư 1 MB cho phần khung multipart; file quá cỡ thì đọc dừng ở đây, không
-	// kéo cả trăm MB vào RAM.
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, max+(1<<20))
-	fh, err := c.FormFile("file")
+	svc := h.chat()
+	// Người không được gửi vào cuộc này bị chặn trước khi đọc thân file.
+	if err := svc.CanUpload(actor(c), id); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	max := svc.FileMaxBytes()
+	// Nới hạn đọc (và hạn ghi câu trả lời sau khi đọc xong) cho riêng request này.
+	rc := http.NewResponseController(c.Writer)
+	_ = rc.SetReadDeadline(time.Now().Add(chatUploadReadTimeout))
+	_ = rc.SetWriteDeadline(time.Now().Add(chatUploadReadTimeout + 2*time.Minute))
+	// File quá cỡ thì đọc dừng ở đây (BodyLimit cũng đã chặn cùng mức).
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, max+chatMultipartSlack)
+	tmp, name, size, err := receiveChatFile(c.Request, max)
 	if err != nil {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) || strings.Contains(err.Error(), "request body too large") {
-			response.Fail(c, apperr.New(http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE",
-				fmt.Sprintf("File quá %d MB", max>>20)))
+		if errors.Is(err, errChatFileTooLarge) {
+			response.Fail(c, svc.FileTooLarge())
 			return
 		}
-		response.Fail(c, apperr.BadRequest("Thiếu file (trường \"file\")"))
+		response.Fail(c, err)
 		return
 	}
-	if fh.Size > max {
-		response.Fail(c, apperr.New(http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE",
-			fmt.Sprintf("File quá %d MB", max>>20)))
-		return
-	}
-	f, err := fh.Open()
-	if err != nil {
-		response.Fail(c, apperr.BadRequest("Không đọc được file"))
-		return
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, max+1))
-	if err != nil {
-		response.Fail(c, apperr.BadRequest("Không đọc được file"))
-		return
-	}
-	d, err := h.chat().UploadFile(actor(c), id, fh.Filename, data)
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+	}()
+	d, err := svc.UploadFileFrom(actor(c), id, name, tmp, size)
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
 	response.Created(c, d)
+}
+
+var (
+	errChatFileTooLarge = errors.New("chat file too large")
+	errChatNoFile       = apperr.BadRequest("Thiếu file (trường \"file\")")
+	errChatUnreadable   = apperr.BadRequest("Không đọc được file")
+)
+
+func isBodyTooLarge(err error) bool {
+	var mbe *http.MaxBytesError
+	return errors.As(err, &mbe) || (err != nil && strings.Contains(err.Error(), "request body too large"))
+}
+
+// receiveChatFile đọc multipart theo luồng tới phần "file" và chép nó ra một
+// file tạm (đã tua về đầu). Người gọi đóng + xoá file tạm. Lỗi trả về là lỗi
+// apperr cho người dùng, hoặc errChatFileTooLarge.
+func receiveChatFile(r *http.Request, max int64) (*os.File, string, int64, error) {
+	mr, err := r.MultipartReader()
+	if err != nil {
+		return nil, "", 0, errChatNoFile
+	}
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			return nil, "", 0, errChatNoFile
+		}
+		if err != nil {
+			if isBodyTooLarge(err) {
+				return nil, "", 0, errChatFileTooLarge
+			}
+			return nil, "", 0, errChatUnreadable
+		}
+		if part.FormName() != "file" || part.FileName() == "" {
+			continue // NextPart tự bỏ qua phần còn lại của part này
+		}
+		tmp, err := os.CreateTemp("", "chat-upload-*")
+		if err != nil {
+			return nil, "", 0, apperr.Internal("Máy chủ không nhận được file, thử lại sau")
+		}
+		fail := func(e error) (*os.File, string, int64, error) {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+			return nil, "", 0, e
+		}
+		n, err := io.Copy(tmp, io.LimitReader(part, max+1))
+		if err != nil {
+			if isBodyTooLarge(err) {
+				return fail(errChatFileTooLarge)
+			}
+			return fail(errChatUnreadable)
+		}
+		if n > max {
+			return fail(errChatFileTooLarge)
+		}
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			return fail(errChatUnreadable)
+		}
+		return tmp, part.FileName(), n, nil
+	}
 }
 
 // ChatFile: GET /api/chat/files/:id?v=&e=&s=[&dl=1] — phát file chat. Không qua

@@ -88,6 +88,26 @@ func (r *ChatRepository) OrphanAttachments(before time.Time, limit int) ([]model
 	return rows, err
 }
 
+// ExpiringAttachments: file đã gửi (gắn vào tin) trong tin tạo trước mốc
+// `before`, còn trong kho (expired_at NULL), id > afterID — để quét theo trang.
+// Chỉ đọc bảng chat_attachments: không bao giờ chạm file thiết kế, file sản
+// xuất, cache ảnh mockup hay label.
+func (r *ChatRepository) ExpiringAttachments(before time.Time, afterID uint, limit int) ([]models.ChatAttachment, error) {
+	var rows []models.ChatAttachment
+	err := r.db.Table("chat_attachments AS a").Select("a.*").
+		Joins("JOIN chat_messages AS m ON m.id = a.message_id").
+		Where("a.message_id IS NOT NULL AND a.expired_at IS NULL AND a.id > ? AND m.created_at < ?", afterID, before).
+		Order("a.id asc").Limit(limit).Scan(&rows).Error
+	return rows, err
+}
+
+// MarkAttachmentExpired: file đã xoá khỏi kho — chỉ ghi mốc, giữ dòng (tên, cỡ)
+// để tin nhắn còn hiện "File đã tự xoá".
+func (r *ChatRepository) MarkAttachmentExpired(id uint, at time.Time) error {
+	return r.db.Model(&models.ChatAttachment{}).Where("id = ? AND expired_at IS NULL", id).
+		Update("expired_at", at).Error
+}
+
 // ---------- cảm xúc ----------
 
 func (r *ChatRepository) ReactionsOf(msgIDs []uint) ([]models.ChatReaction, error) {

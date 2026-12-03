@@ -54,8 +54,11 @@ type ChatOptions struct {
 
 	// Files: kho file (đĩa hoặc Supabase). nil = tắt gửi file.
 	Files chatfiles.Store
-	// FileMaxBytes: cỡ tối đa một file (mặc định 20 MB).
+	// FileMaxBytes: cỡ tối đa một file (mặc định 100 MB).
 	FileMaxBytes int64
+	// FileRetention: file đã gửi quá ngần này thì tự xoá khỏi kho (tin giữ
+	// nguyên). 0 = giữ mãi. Production: CHAT_FILE_RETENTION_DAYS (mặc định 4 ngày).
+	FileRetention time.Duration
 	// FileSecret ký URL tải file (rút từ JWT secret, không thêm bí mật mới).
 	FileSecret []byte
 	// FileURLTTL: hạn của URL file đã ký (mặc định 12 giờ).
@@ -81,7 +84,10 @@ func NewChatService(repo *repositories.Repositories, hub *chathub.Hub, opts Chat
 		hub = chathub.New()
 	}
 	if opts.FileMaxBytes <= 0 {
-		opts.FileMaxBytes = 20 << 20
+		opts.FileMaxBytes = 100 << 20
+	}
+	if opts.FileRetention < 0 {
+		opts.FileRetention = 0
 	}
 	if opts.FileURLTTL <= 0 {
 		opts.FileURLTTL = 12 * time.Hour
@@ -197,11 +203,13 @@ func canManage(a Actor, c *models.ChatConversation) bool {
 
 // ChatConfigDTO: web dùng để biết có hiện chat không và gửi file được không.
 type ChatConfigDTO struct {
-	Enabled      bool     `json:"enabled"`
-	Files        bool     `json:"files"`
-	FileMaxBytes int64    `json:"file_max_bytes"`
-	Reactions    []string `json:"reactions"`
-	EditMinutes  int      `json:"edit_minutes"`
+	Enabled      bool  `json:"enabled"`
+	Files        bool  `json:"files"`
+	FileMaxBytes int64 `json:"file_max_bytes"`
+	// FileRetentionDays: file đã gửi tự xoá sau ngần này ngày; 0 = giữ mãi.
+	FileRetentionDays int      `json:"file_retention_days"`
+	Reactions         []string `json:"reactions"`
+	EditMinutes       int      `json:"edit_minutes"`
 }
 
 // ChatUserDTO là một người trong danh bạ / người bên kia của cuộc.
@@ -267,7 +275,8 @@ func (s *ChatService) Config(a Actor) (ChatConfigDTO, error) {
 	}
 	return ChatConfigDTO{
 		Enabled: true, Files: s.opts.Files != nil, FileMaxBytes: s.opts.FileMaxBytes,
-		Reactions: ChatReactions, EditMinutes: int(chatEditWindow / time.Minute),
+		FileRetentionDays: s.FileRetentionDays(),
+		Reactions:         ChatReactions, EditMinutes: int(chatEditWindow / time.Minute),
 	}, nil
 }
 

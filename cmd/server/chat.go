@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"fmt"
 	"log"
 	"sort"
 	"strings"
@@ -33,14 +34,24 @@ func newChatService(cfg *config.Config, repo *repositories.Repositories) *servic
 	fileKey := hmac.New(sha256.New, []byte(cfg.JWTSecret))
 	fileKey.Write([]byte("ffm-chat-file-url-v1"))
 
+	store := newChatStore(cfg, maxBytes)
+	if store != nil {
+		keep := "giữ mãi (CHAT_FILE_RETENTION_DAYS=0)"
+		if cfg.ChatFileRetentionDays > 0 {
+			keep = fmt.Sprintf("tự xoá sau %d ngày", cfg.ChatFileRetentionDays)
+		}
+		log.Printf("chat: gửi file tối đa %d MB/file, %s", cfg.ChatFileMaxMB, keep)
+	}
+
 	return services.NewChatService(repo, chathub.New(), services.ChatOptions{
-		Roles:        roles,
-		AllowSeller:  cfg.ChatAllowSeller,
-		Files:        newChatStore(cfg, maxBytes),
-		FileMaxBytes: maxBytes,
-		FileSecret:   fileKey.Sum(nil),
-		FileURLTTL:   time.Duration(cfg.ChatFileURLTTLH) * time.Hour,
-		MinFreeBytes: int64(cfg.ChatMinFreeMB) << 20,
+		Roles:         roles,
+		AllowSeller:   cfg.ChatAllowSeller,
+		Files:         store,
+		FileMaxBytes:  maxBytes,
+		FileRetention: time.Duration(cfg.ChatFileRetentionDays) * 24 * time.Hour,
+		FileSecret:    fileKey.Sum(nil),
+		FileURLTTL:    time.Duration(cfg.ChatFileURLTTLH) * time.Hour,
+		MinFreeBytes:  int64(cfg.ChatMinFreeMB) << 20,
 	})
 }
 

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +38,9 @@ func NewSupabase(baseURL, serviceKey, bucket string, maxBytes int64) *Supabase {
 		key:      strings.TrimSpace(serviceKey),
 		bucket:   bucket,
 		maxBytes: maxBytes,
-		client:   &http.Client{Timeout: 60 * time.Second},
+		// Hạn thật của từng lời gọi do ctx của người gọi quyết (tải lên file 100 MB
+		// cần cả phút); đây chỉ là chốt chặn cuối khi ctx không có hạn.
+		client: &http.Client{Timeout: 20 * time.Minute},
 	}
 }
 
@@ -48,9 +52,18 @@ func (s *Supabase) Bucket() string { return s.bucket }
 func (s *Supabase) FreeBytes() int64 { return -1 }
 
 func (s *Supabase) do(ctx context.Context, method, path string, body io.Reader, contentType string, extra map[string]string) (int, []byte, error) {
+	return s.doSized(ctx, method, path, body, -1, contentType, extra)
+}
+
+// doSized như do, nhưng báo trước cỡ thân (size >= 0) cho thân đọc từ luồng:
+// không có thì net/http gửi kiểu chunked, có máy chủ không nhận.
+func (s *Supabase) doSized(ctx context.Context, method, path string, body io.Reader, size int64, contentType string, extra map[string]string) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, s.base+"/storage/v1"+path, body)
 	if err != nil {
 		return 0, nil, err
+	}
+	if body != nil && size > 0 {
+		req.ContentLength = size
 	}
 	req.Header.Set("apikey", s.key)
 	// Khoá kiểu cũ (JWT service_role) đi kèm Authorization; khoá mới sb_secret_…
@@ -90,12 +103,13 @@ func (s *Supabase) EnsureBucket(ctx context.Context) error {
 	if s.ensured {
 		return nil
 	}
-	code, _, err := s.do(ctx, http.MethodGet, "/bucket/"+url.PathEscape(s.bucket), nil, "", nil)
+	code, got, err := s.do(ctx, http.MethodGet, "/bucket/"+url.PathEscape(s.bucket), nil, "", nil)
 	if err != nil {
 		return fmt.Errorf("supabase storage: %w", err)
 	}
 	if code == http.StatusOK {
 		s.ensured = true
+		s.raiseLimit(ctx, got)
 		return nil
 	}
 	if code == http.StatusUnauthorized || code == http.StatusForbidden {
@@ -116,17 +130,52 @@ func (s *Supabase) EnsureBucket(ctx context.Context) error {
 	return fmt.Errorf("supabase storage: tạo bucket lỗi HTTP %d", code)
 }
 
-func (s *Supabase) Put(ctx context.Context, key string, data []byte, contentType string) error {
+// raiseLimit: bucket tạo từ hồi giới hạn 20 MB/file thì nâng lên cỡ hiện hành
+// (CHAT_FILE_MAX_MB), không thì Supabase trả 413 cho file lớn. Chỉ nâng, không
+// hạ. Lỗi thì chỉ ghi log: file nhỏ vẫn gửi được. Trần toàn dự án (Storage
+// settings của Supabase; gói Free cứng 50 MB) không chỉnh được bằng API này.
+func (s *Supabase) raiseLimit(ctx context.Context, bucketJSON []byte) {
+	if s.maxBytes <= 0 {
+		return
+	}
+	var b struct {
+		Public        bool            `json:"public"`
+		FileSizeLimit json.RawMessage `json:"file_size_limit"`
+	}
+	if json.Unmarshal(bucketJSON, &b) != nil {
+		return
+	}
+	raw := strings.Trim(strings.TrimSpace(string(b.FileSizeLimit)), `"`)
+	if raw == "" || raw == "null" {
+		return // bucket không đặt giới hạn riêng — theo trần toàn dự án
+	}
+	cur, err := strconv.ParseFloat(raw, 64)
+	if err != nil || int64(cur) >= s.maxBytes {
+		return
+	}
+	payload, _ := json.Marshal(map[string]interface{}{"public": b.Public, "file_size_limit": s.maxBytes})
+	code, _, err := s.do(ctx, http.MethodPut, "/bucket/"+url.PathEscape(s.bucket), bytes.NewReader(payload), "application/json", nil)
+	if err != nil || code/100 != 2 {
+		log.Printf("chat: kho Supabase — không nâng được giới hạn cỡ file của bucket %q (HTTP %d, %v)", s.bucket, code, err)
+		return
+	}
+	log.Printf("chat: kho Supabase — nâng giới hạn bucket %q từ %d lên %d MB/file", s.bucket, int64(cur)>>20, s.maxBytes>>20)
+}
+
+func (s *Supabase) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
 	if err := s.EnsureBucket(ctx); err != nil {
 		return err
 	}
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	code, _, err := s.do(ctx, http.MethodPost, "/object"+s.objectPath(key), bytes.NewReader(data), contentType,
+	code, _, err := s.doSized(ctx, http.MethodPost, "/object"+s.objectPath(key), r, size, contentType,
 		map[string]string{"x-upsert": "true", "cache-control": "3600"})
 	if err != nil {
 		return fmt.Errorf("supabase storage: %w", err)
+	}
+	if code == http.StatusRequestEntityTooLarge {
+		return fmt.Errorf("supabase storage: file %d MB vượt trần cỡ file của Supabase (bucket hoặc Storage settings toàn dự án; gói Free tối đa 50 MB) — HTTP 413", size>>20)
 	}
 	if code/100 != 2 {
 		return fmt.Errorf("supabase storage: tải lên lỗi HTTP %d", code)

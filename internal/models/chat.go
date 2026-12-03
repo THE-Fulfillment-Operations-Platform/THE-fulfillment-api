@@ -81,7 +81,9 @@ type ChatMessage struct {
 func (ChatMessage) TableName() string { return "chat_messages" }
 
 // ChatAttachment là một file gửi trong chat. Tải lên trước (MessageID NULL), gắn
-// vào tin lúc gửi; file tải lên mà không gửi trong 24 giờ thì bị dọn.
+// vào tin lúc gửi; file tải lên mà không gửi trong 24 giờ thì bị dọn. File đã gửi
+// quá CHAT_FILE_RETENTION_DAYS ngày thì bị xoá khỏi kho và đặt ExpiredAt — dòng
+// này và tin nhắn vẫn giữ để web hiện "File đã tự xoá sau N ngày".
 type ChatAttachment struct {
 	ID             uint      `json:"id" gorm:"primaryKey"`
 	CreatedAt      time.Time `json:"created_at"`
@@ -97,6 +99,9 @@ type ChatAttachment struct {
 	Size     int64  `json:"size" gorm:"not null"`
 	Width    int    `json:"width" gorm:"not null;default:0"`
 	Height   int    `json:"height" gorm:"not null;default:0"`
+	// ExpiredAt: lúc file (và ảnh nhỏ của nó) bị xoá khỏi kho vì quá hạn giữ.
+	// NULL = còn file. Cột mới (03/12), AutoMigrate tự thêm, dòng cũ là NULL.
+	ExpiredAt *time.Time `json:"expired_at,omitempty"`
 }
 
 func (ChatAttachment) TableName() string { return "chat_attachments" }
