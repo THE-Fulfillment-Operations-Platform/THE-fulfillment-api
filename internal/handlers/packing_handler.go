@@ -53,7 +53,7 @@ func (h *Handlers) CreateHandoff(c *gin.Context) {
 // ListHandoffs lists handoffs. GET /api/handoffs
 func (h *Handlers) ListHandoffs(c *gin.Context) {
 	p := pageFrom(c)
-	rows, total, err := h.svc.Packing.ListHandoffs(p)
+	rows, total, err := h.svc.Packing.ListHandoffsForSite(p, siteOf(c))
 	if err != nil {
 		response.Fail(c, err)
 		return

@@ -96,10 +96,32 @@ func (r *HandoffRepository) List(p Page) ([]models.Handoff, int64, error) {
 	return rows, total, err
 }
 
+// ListForSite: như List, chỉ phiếu bàn giao của đơn có phần ở batch nơi site
+// (tài khoản bị giới hạn nơi sản xuất); site rỗng = List.
+func (r *HandoffRepository) ListForSite(p Page, site string) ([]models.Handoff, int64, error) {
+	if site == "" {
+		return r.List(p)
+	}
+	var rows []models.Handoff
+	var total int64
+	q := func() *gorm.DB {
+		return r.db.Model(&models.Handoff{}).
+			Where("handoffs.order_id IS NOT NULL AND "+orderOnSiteSQL("handoffs.order_id"), site)
+	}
+	if err := q().Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	err := q().Order("id desc").Limit(p.PageSize).Offset(p.Offset()).Find(&rows).Error
+	return rows, total, err
+}
+
 // ---------- Notes / Required Attention ----------
 
 type NoteFilter struct {
 	Page
+	// Site: nơi sản xuất của tài khoản bị giới hạn — chỉ còn ghi chú gắn với đơn /
+	// dòng đơn / batch / phần batch thuộc nơi đó (noteOnSiteSQL). Rỗng = mọi ghi chú.
+	Site              string
 	Status            string
 	Severity          string
 	EntityType        string
@@ -198,6 +220,9 @@ func (r *NoteRepository) FindByID(id uint) (*models.Note, error) {
 
 func (r *NoteRepository) baseQuery(f NoteFilter) *gorm.DB {
 	q := r.db.Model(&models.Note{})
+	if f.Site != "" {
+		q = q.Where(noteOnSiteSQL, f.Site, f.Site, f.Site, f.Site)
+	}
 	if f.Status != "" {
 		q = q.Where("status = ?", f.Status)
 	}

@@ -176,30 +176,47 @@ type BatchFilterOptions struct {
 // còn batch thì vẫn có mặt. Đếm seller khớp đúng cách ?seller_id= lọc (batch có
 // một dòng của đơn thuộc seller đó).
 func (r *BatchRepository) FilterOptions() (*BatchFilterOptions, error) {
+	return r.FilterOptionsForSite("")
+}
+
+// FilterOptionsForSite = FilterOptions chỉ tính batch của nơi sản xuất site
+// (tài khoản bị giới hạn nơi); site rỗng = mọi batch, y như FilterOptions.
+func (r *BatchRepository) FilterOptionsForSite(site string) (*BatchFilterOptions, error) {
 	out := &BatchFilterOptions{Materials: []BatchFacet{}, Sellers: []BatchFacet{}, Priorities: []BatchValueFacet{}}
-	if err := r.db.Table("batches").
+	mq := r.db.Table("batches").
 		Select("m.id AS id, m.code AS code, m.name AS name, (m.deleted_at IS NOT NULL) AS deleted, COUNT(*) AS count").
 		Joins("JOIN materials m ON m.id = batches.material_id").
-		Where("batches.deleted_at IS NULL").
+		Where("batches.deleted_at IS NULL")
+	if site != "" {
+		mq = mq.Where("batches.production_site = ?", site)
+	}
+	if err := mq.
 		Group("m.id, m.code, m.name, m.deleted_at").
 		Order("m.name, m.code, m.id").
 		Scan(&out.Materials).Error; err != nil {
 		return nil, err
 	}
-	if err := r.db.Table("batch_items").
+	sq := r.db.Table("batch_items").
 		Select("s.id AS id, s.code AS code, s.name AS name, (s.deleted_at IS NOT NULL) AS deleted, COUNT(DISTINCT batch_items.batch_id) AS count").
 		Joins("JOIN batches b ON b.id = batch_items.batch_id AND b.deleted_at IS NULL").
 		Joins("JOIN order_items oi ON oi.id = batch_items.order_item_id").
 		Joins("JOIN orders o ON o.id = oi.order_id").
 		Joins("JOIN sellers s ON s.id = o.seller_id").
-		Where("batch_items.deleted_at IS NULL").
+		Where("batch_items.deleted_at IS NULL")
+	if site != "" {
+		sq = sq.Where("b.production_site = ?", site)
+	}
+	if err := sq.
 		Group("s.id, s.code, s.name, s.deleted_at").
 		Order("s.name, s.code, s.id").
 		Scan(&out.Sellers).Error; err != nil {
 		return nil, err
 	}
-	if err := r.db.Model(&models.Batch{}).
-		Select("priority AS value, COUNT(*) AS count").
+	pq := r.db.Model(&models.Batch{}).Select("priority AS value, COUNT(*) AS count")
+	if site != "" {
+		pq = pq.Where("production_site = ?", site)
+	}
+	if err := pq.
 		Group("priority").Order("priority").
 		Scan(&out.Priorities).Error; err != nil {
 		return nil, err

@@ -22,6 +22,9 @@ type Actor struct {
 	// access (see models.Access). nil means "the role's defaults" — what tests
 	// and internal callers that only know a role get.
 	Perms map[string]bool
+	// Site: nơi sản xuất tài khoản bị giới hạn vào ("" = không giới hạn) — từ
+	// models.Access. Dịch vụ quét / xuất kho kiểm đơn / sản phẩm theo nơi này.
+	Site string
 }
 
 // Can reports whether the actor holds perm (e.g. models.Manage(models.FeatOrders)).
@@ -87,6 +90,9 @@ type Services struct {
 
 	// ShippingChannel quản lý danh mục "Đơn vị gửi" (Cài đặt).
 	ShippingChannel *ShippingChannelService
+
+	// Site: kiểm nơi sản xuất (tài khoản bị giới hạn thấy / thao tác được gì).
+	Site *SiteService
 }
 
 // TrackingOptions configures the 24hTrack shipment-tracking integration. A nil
@@ -137,5 +143,6 @@ func New(repo *repositories.Repositories, jwt *auth.Manager, carrier shipping.Ca
 		Carrier:      theSvc,
 
 		ShippingChannel: &ShippingChannelService{repo: repo, audit: audit},
+		Site:            &SiteService{repo: repo},
 	}
 }

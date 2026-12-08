@@ -32,13 +32,19 @@ type User struct {
 	// computed for responses, never stored.
 	Permissions          PermList `json:"permissions"`
 	EffectivePermissions []string `json:"effective_permissions,omitempty" gorm:"-"`
+	// ProductionSite giới hạn tài khoản vào một nơi sản xuất (production_site.go):
+	// rỗng = không giới hạn (mọi tài khoản cũ), "HN" = chỉ thấy batch Hà Nội và
+	// đơn / QC / xuất kho dính tới batch đó. Chỉ vai trò thường mới gán được.
+	ProductionSite string `json:"production_site" gorm:"size:8;not null;default:''"`
 }
 
 func (User) TableName() string { return "users" }
 
-// FillEffectivePermissions resolves EffectivePermissions for a response.
+// FillEffectivePermissions resolves EffectivePermissions for a response —
+// already narrowed for a site-restricted account, so the menu matches what the
+// server lets it do.
 func (u *User) FillEffectivePermissions() {
-	u.EffectivePermissions = EffectivePerms(u.Role, u.Permissions)
+	u.EffectivePermissions = EffectivePermsForUser(u)
 }
 
 // Seller is a merchant whose orders the factory fulfills.

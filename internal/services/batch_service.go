@@ -41,6 +41,9 @@ type CreateBatchInput struct {
 	Priority     string         `json:"priority"`
 	DueDate      *apptypes.Date `json:"due_date"`
 	Note         string         `json:"note"`
+	// ProductionSite: ô "Nơi SX" của form Tạo batch (anh Kiên 08/12: tạo thẳng
+	// batch cho xưởng HN khỏi phải chuyển sau). Bỏ trống = Bắc Giang như trước.
+	ProductionSite string `json:"production_site"`
 }
 
 // Create builds the production batches for one material — one flat batch per
@@ -65,6 +68,13 @@ func (s *BatchService) Create(actor Actor, in CreateBatchInput) ([]*models.Batch
 	case models.PriorityNormal, models.PriorityHigh, models.PriorityUrgent:
 	default:
 		priority = models.PriorityNormal
+	}
+	site := models.NormalizeSite(in.ProductionSite)
+	if site == "" {
+		site = models.DefaultProductionSite
+	}
+	if !models.IsKnownSite(site) {
+		return nil, nil, apperr.BadRequest("Nơi sản xuất không hợp lệ: " + in.ProductionSite)
 	}
 
 	// The quota is per (SKU, material) pair: how many products of that SKU one
@@ -163,6 +173,7 @@ func (s *BatchService) Create(actor Actor, in CreateBatchInput) ([]*models.Batch
 			return &models.Batch{
 				MaterialID: material.ID, Status: models.StatusPending, Priority: priority,
 				DueDate: in.DueDate.TimePtr(), Note: in.Note, CreatedByID: actor.IDPtr(),
+				ProductionSite: site,
 			}
 		}
 		attachItems := func(batch *models.Batch, items []*models.OrderItem) error {
@@ -437,6 +448,12 @@ func (s *BatchService) StageCounts(f repositories.BatchFilter) (*StageCountsResu
 // FilterOptions: chất liệu / seller / ưu tiên lấy từ chính các batch (GET /api/batches/filter-options).
 func (s *BatchService) FilterOptions() (*repositories.BatchFilterOptions, error) {
 	return s.repo.Batch.FilterOptions()
+}
+
+// FilterOptionsForSite: như FilterOptions, chỉ tính batch của nơi sản xuất site
+// (tài khoản bị giới hạn); site rỗng = mọi batch.
+func (s *BatchService) FilterOptionsForSite(site string) (*repositories.BatchFilterOptions, error) {
+	return s.repo.Batch.FilterOptionsForSite(site)
 }
 
 func containsStr(list []string, v string) bool {

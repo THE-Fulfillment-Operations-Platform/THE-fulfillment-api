@@ -135,6 +135,9 @@ func (s *QCService) Scan(actor Actor, ref ScanRef) (*QCScanResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := SiteCanQCItem(s.repo, actor, item.ID, false); err != nil {
+		return nil, err
+	}
 	res := s.scanResult(item)
 	s.audit.Log(actor, "QC_SCAN", "order_item", &item.ID, "Scanned item "+item.InternalCode+" for QC", nil)
 	s.warmTrayThumbnails(item)
@@ -411,6 +414,9 @@ func (s *QCService) Pass(actor Actor, in QCDecisionInput) (*models.OrderItem, er
 	if err != nil {
 		return nil, err
 	}
+	if err := SiteCanQCItem(s.repo, actor, item.ID, true); err != nil {
+		return nil, err
+	}
 	if item.Order != nil && item.Order.ReviewStatus != models.ReviewApproved {
 		return nil, apperr.Unprocessable("Đơn chưa được duyệt để sản xuất nên chưa thể QC")
 	}
@@ -594,6 +600,9 @@ type QCFailResult struct {
 func (s *QCService) Fail(actor Actor, in QCDecisionInput) (*QCFailResult, error) {
 	item, err := s.resolveItem(in.ScanRef)
 	if err != nil {
+		return nil, err
+	}
+	if err := SiteCanQCItem(s.repo, actor, item.ID, true); err != nil {
 		return nil, err
 	}
 	reason := strings.TrimSpace(in.DefectCode)

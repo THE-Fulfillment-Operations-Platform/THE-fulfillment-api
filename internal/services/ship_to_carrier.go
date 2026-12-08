@@ -104,6 +104,13 @@ func (s *PackingService) ShipOrdersToCarrierWith(ctx context.Context, actor Acto
 	if len(orderIDs) == 0 {
 		return nil, apperr.BadRequest("Chưa chọn đơn nào để gửi")
 	}
+	// Tài khoản bị giới hạn nơi sản xuất: MỌI đơn phải thuộc nơi mình và không còn
+	// phần ở xưởng khác, kiểm hết trước khi gửi đơn nào.
+	for _, id := range orderIDs {
+		if err := SiteCanShipOrder(s.repo, actor, id); err != nil {
+			return nil, err
+		}
+	}
 	if len(orderIDs) > MaxShipBatch {
 		return nil, apperr.BadRequest(fmt.Sprintf("Chọn tối đa %d đơn mỗi lần", MaxShipBatch))
 	}
@@ -244,6 +251,11 @@ func (s *PackingService) ShipScannedOrderWith(ctx context.Context, actor Actor, 
 
 	order, err := s.orderByScanCode(code)
 	if err != nil {
+		return nil, err
+	}
+	// Tài khoản bị giới hạn nơi sản xuất: đơn nơi khác = như không có; đơn còn
+	// phần ở xưởng khác thì 403 — kiểm TRƯỚC khi xuất kho / gửi THE.
+	if err := SiteCanShipOrder(s.repo, actor, order.ID); err != nil {
 		return nil, err
 	}
 	if opts.ExportOnly {

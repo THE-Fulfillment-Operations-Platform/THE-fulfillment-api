@@ -46,6 +46,11 @@ func (s *PackingService) LabelScan(actor Actor, code string) (*LabelScanResult, 
 	if err != nil {
 		return nil, err
 	}
+	// Tài khoản bị giới hạn nơi sản xuất: đơn nơi khác = như không có; đơn còn
+	// phần ở xưởng khác thì 403 (in label là bước xuất kho).
+	if err := SiteCanShipOrder(s.repo, actor, order.ID); err != nil {
+		return nil, err
+	}
 	if order.CancellationStatus == models.CancellationApproved || order.CancellationStatus == models.CancellationSeller {
 		return nil, apperr.Conflict("Đơn đã huỷ")
 	}

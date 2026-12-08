@@ -86,6 +86,8 @@ func (h *Handlers) QCResults(c *gin.Context) {
 		HandedOver: boolQueryPtr(c, "handed_over"),
 		// ?channel=<id>|unknown — Đơn vị gửi (màn Chờ gửi hàng).
 		Channel: repositories.ParseChannelFilter(c.Query("channel")),
+		// Tài khoản bị giới hạn nơi sản xuất: chỉ đơn có phần ở batch nơi mình (ép).
+		Site: siteOf(c),
 	}
 	rows, summary, total, err := h.svc.QC.QCResults(f)
 	if err != nil {

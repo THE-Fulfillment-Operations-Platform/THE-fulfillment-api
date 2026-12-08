@@ -67,6 +67,19 @@ func (s *SellerService) List(page repositories.Page) ([]models.Seller, int64, er
 	return s.repo.Seller.List(page.Normalize())
 }
 
+// ListByIDs: các seller có id trong ids, xếp theo tên (ô lọc seller của tài khoản
+// bị giới hạn nơi sản xuất). ids rỗng = danh sách rỗng.
+func (s *SellerService) ListByIDs(ids []uint) ([]models.Seller, error) {
+	rows := []models.Seller{}
+	if len(ids) == 0 {
+		return rows, nil
+	}
+	if err := s.repo.DB.Where("id IN ?", ids).Order("name, id").Find(&rows).Error; err != nil {
+		return nil, apperr.Internal("Không tải được seller").Wrap(err)
+	}
+	return rows, nil
+}
+
 func (s *SellerService) Update(actor Actor, id uint, in SellerInput) (*models.Seller, error) {
 	seller, err := s.Get(id)
 	if err != nil {

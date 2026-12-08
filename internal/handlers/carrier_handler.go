@@ -80,6 +80,11 @@ func (h *Handlers) PreflightTHE(c *gin.Context) {
 	if !bindJSON(c, &in) {
 		return
 	}
+	// Tài khoản bị giới hạn nơi sản xuất: mọi đơn phải thuộc nơi mình, không tách 2 nơi.
+	if err := h.svc.Site.CanShipOrders(actor(c), in.OrderIDs); err != nil {
+		response.Fail(c, err)
+		return
+	}
 	res, err := h.svc.Carrier.PreflightTHE(c.Request.Context(), actor(c), in.OrderIDs)
 	if err != nil {
 		response.Fail(c, err)

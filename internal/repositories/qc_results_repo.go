@@ -21,6 +21,9 @@ import (
 // its live (non-cancelled) lines.
 type QCResultFilter struct {
 	Page
+	// Site: nơi sản xuất của tài khoản bị giới hạn (handler ép từ quyền truy cập,
+	// không lấy từ URL) — chỉ còn đơn có phần trong batch của nơi đó. Rỗng = mọi nơi.
+	Site string
 	// State: "done" (mọi sản phẩm đã đạt), "partial" (đạt một phần), "none" (chưa
 	// sản phẩm nào đạt), "rework" (có sản phẩm đang làm lại). Blank = tất cả.
 	State    string
@@ -73,6 +76,9 @@ func (r *OrderRepository) qcResultBase(f QCResultFilter) *gorm.DB {
 		Where("orders.cancellation_status NOT IN ?",
 			[]models.CancellationStatus{models.CancellationSeller, models.CancellationApproved})
 
+	if f.Site != "" {
+		q = q.Where(orderOnSiteSQL("orders.id"), f.Site)
+	}
 	if f.SellerID != nil {
 		q = q.Where("orders.seller_id = ?", *f.SellerID)
 	}

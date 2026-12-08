@@ -14,6 +14,16 @@ func (h *Handlers) ListBaskets(c *gin.Context) {
 		response.Fail(c, err)
 		return
 	}
+	// Tài khoản bị giới hạn nơi sản xuất: chỉ giỏ của đơn có phần ở batch nơi mình.
+	if a := actor(c); a.Site != "" {
+		kept := res[:0]
+		for _, b := range res {
+			if h.svc.Site.CanSeeOrder(a, b.OrderID) == nil {
+				kept = append(kept, b)
+			}
+		}
+		res = kept
+	}
 	response.OK(c, res)
 }
 
@@ -46,6 +56,22 @@ func (h *Handlers) LookupBasket(c *gin.Context) {
 		response.Fail(c, err)
 		return
 	}
+	// Tài khoản bị giới hạn nơi sản xuất: mã của đơn nơi khác = như không có;
+	// đơn còn phần ở xưởng khác thì 403 (giỏ là bước đóng gói).
+	if a := actor(c); a.Site != "" && res != nil {
+		var orderID uint
+		if res.Basket != nil {
+			orderID = res.Basket.OrderID
+		} else if res.Order != nil {
+			orderID = res.Order.OrderID
+		}
+		if orderID != 0 {
+			if err := h.svc.Site.CanShipOrders(a, []uint{orderID}); err != nil {
+				response.Fail(c, err)
+				return
+			}
+		}
+	}
 	response.OK(c, res)
 }
 
@@ -56,6 +82,10 @@ func (h *Handlers) CreateBasket(c *gin.Context) {
 		OrderID uint `json:"order_id" binding:"required"`
 	}
 	if !bindJSON(c, &in) {
+		return
+	}
+	if err := h.svc.Site.CanShipOrders(actor(c), []uint{in.OrderID}); err != nil {
+		response.Fail(c, err)
 		return
 	}
 	b, created, err := h.svc.Basket.Create(actor(c), in.OrderID)

@@ -60,6 +60,9 @@ type CreateUserInput struct {
 	// Permissions: omitted or null = the role's defaults; a list = exactly
 	// those ticks.
 	Permissions PermsInput `json:"permissions"`
+	// ProductionSite: "" = không giới hạn; "BG" / "HN" = chỉ thấy batch của nơi
+	// đó (models/production_site.go). Chỉ vai trò thường.
+	ProductionSite string `json:"production_site"`
 	// RestoreDeleted confirms taking over a soft-deleted account that already
 	// owns this email. Without it such a create is refused with
 	// ErrCodeDeletedEmail so the operator sees WHOSE account it was first —
@@ -82,6 +85,26 @@ type UpdateUserInput struct {
 	// Permissions: omitted = unchanged (but reset to the new role's defaults
 	// when the role changes); null = role defaults; a list = exactly those.
 	Permissions PermsInput `json:"permissions"`
+	// ProductionSite: bỏ trống (không gửi) = giữ nguyên — nút Khoá / Mở khoá chỉ
+	// gửi is_active; "" = bỏ giới hạn; "BG" / "HN" = giới hạn vào nơi đó. Đổi sang
+	// vai trò không gán được nơi (admin, seller…) thì tự bỏ giới hạn.
+	ProductionSite *string `json:"production_site"`
+}
+
+// resolveSite kiểm và chuẩn hoá nơi sản xuất cho một vai trò: "" luôn hợp lệ; mã
+// lạ, hoặc vai trò không gán được nơi (OWNER / ADMIN / TECHNICIAN / SELLER) → 400.
+func resolveSite(role models.Role, site string) (string, error) {
+	site = models.NormalizeSite(site)
+	if site == "" {
+		return "", nil
+	}
+	if !models.IsKnownSite(site) {
+		return "", apperr.BadRequest("Nơi sản xuất không hợp lệ: " + site)
+	}
+	if !models.RoleCanHaveSite(role) {
+		return "", apperr.BadRequest("Vai trò " + string(role) + " không gán nơi sản xuất được (luôn thấy mọi nơi)")
+	}
+	return site, nil
 }
 
 // resolvePerms turns a permissions input into what is stored: nil (role
@@ -187,6 +210,10 @@ func (s *UserService) Create(actor Actor, in CreateUserInput) (*models.User, err
 	if err := guardGrant(actor, in.Role, perms); err != nil {
 		return nil, err
 	}
+	site, err := resolveSite(in.Role, in.ProductionSite)
+	if err != nil {
+		return nil, err
+	}
 	exists, err := s.repo.User.ExistsByEmail(in.Email)
 	if err != nil {
 		return nil, apperr.Internal("user lookup failed").Wrap(err)
@@ -210,6 +237,8 @@ func (s *UserService) Create(actor Actor, in CreateUserInput) (*models.User, err
 		SellerID:     in.SellerID,
 		IsActive:     active,
 		Permissions:  perms,
+		// Nơi sản xuất: "" = không giới hạn (như mọi tài khoản trước đây).
+		ProductionSite: site,
 	}
 	// A soft-deleted account still owns its email (users.email is a plain unique
 	// index, with no deleted_at predicate), so inserting a second row with that
@@ -298,7 +327,7 @@ func (s *UserService) Update(actor Actor, id uint, in UpdateUserInput) (*models.
 	if err != nil {
 		return nil, err
 	}
-	prevRole, prevPerms := u.Role, u.Permissions
+	prevRole, prevPerms, prevSite := u.Role, u.Permissions, u.ProductionSite
 	// Same line as Delete: an ADMIN must not be able to lock, re-password or
 	// re-role the supervision above them.
 	if prevRole == models.RoleOwner && !actor.Role.IsSuper() {
@@ -326,7 +355,17 @@ func (s *UserService) Update(actor Actor, id uint, in UpdateUserInput) (*models.
 		// customised for the old job would silently carry over otherwise.
 		u.Permissions = nil
 	}
-	accessChanged := u.Role != prevRole || !samePerms(u.Permissions, prevPerms)
+	// Nơi sản xuất: không gửi = giữ, nhưng vai trò mới không gán được nơi thì bỏ.
+	wantSite := u.ProductionSite
+	if in.ProductionSite != nil {
+		wantSite = *in.ProductionSite
+	} else if !models.RoleCanHaveSite(u.Role) {
+		wantSite = ""
+	}
+	if u.ProductionSite, err = resolveSite(u.Role, wantSite); err != nil {
+		return nil, err
+	}
+	accessChanged := u.Role != prevRole || !samePerms(u.Permissions, prevPerms) || u.ProductionSite != prevSite
 	if accessChanged {
 		// Nobody but an OWNER widens their own access: an ADMIN ticking extra
 		// boxes on themselves would make the ticks meaningless.
@@ -362,6 +401,7 @@ func (s *UserService) Update(actor Actor, id uint, in UpdateUserInput) (*models.
 		meta = models.JSONMap{
 			"role": string(u.Role), "previous_role": string(prevRole),
 			"permissions": permsAudit(u.Permissions), "previous_permissions": permsAudit(prevPerms),
+			"production_site": u.ProductionSite, "previous_production_site": prevSite,
 		}
 	}
 	s.audit.Log(actor, "USER_UPDATE", "user", &u.ID, "Updated user "+u.Email, meta)

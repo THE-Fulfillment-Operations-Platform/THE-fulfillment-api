@@ -3,6 +3,7 @@ package handlers
 import (
 	"github.com/gin-gonic/gin"
 
+	"the-fulfillment/backend/internal/repositories"
 	"the-fulfillment/backend/internal/response"
 	"the-fulfillment/backend/internal/services"
 )
@@ -24,6 +25,23 @@ func (h *Handlers) CreateSeller(c *gin.Context) {
 
 func (h *Handlers) ListSellers(c *gin.Context) {
 	p := pageFrom(c)
+	if a := actor(c); a.Site != "" {
+		// Tài khoản bị giới hạn nơi sản xuất: chỉ seller có đơn ở batch nơi mình
+		// (ô lọc seller ở màn Đơn hàng / Batch), cả danh sách một trang.
+		ids, err := h.svc.Site.SellerIDsOnSite(a)
+		if err != nil {
+			response.Fail(c, err)
+			return
+		}
+		rows, err := h.svc.Seller.ListByIDs(ids)
+		if err != nil {
+			response.Fail(c, err)
+			return
+		}
+		all := repositories.Page{PageSize: repositories.PageSizeAll}
+		response.List(c, rows, metaFor(all, int64(len(rows))))
+		return
+	}
 	rows, total, err := h.svc.Seller.List(p)
 	if err != nil {
 		response.Fail(c, err)

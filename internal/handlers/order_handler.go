@@ -33,6 +33,8 @@ func (h *Handlers) ListOrders(c *gin.Context) {
 // đang lọc" holds by construction: the two can never read a filter differently.
 func orderFilterFrom(c *gin.Context) repositories.OrderFilter {
 	return repositories.OrderFilter{
+		// Tài khoản bị giới hạn nơi sản xuất: chỉ đơn có phần ở batch nơi mình (ép).
+		Site:         siteOf(c),
 		SellerID:     uintQueryPtr(c, "seller_id"),
 		StoreID:      uintQueryPtr(c, "store_id"),
 		SKUCode:      c.Query("sku"),
@@ -221,6 +223,8 @@ func itemFilterFrom(c *gin.Context) repositories.ItemFilter {
 		reviewStatus == string(models.ReviewCancelled)
 	return repositories.ItemFilter{
 		Page: pageFrom(c),
+		// Tài khoản bị giới hạn nơi sản xuất: chỉ sản phẩm có phần ở batch nơi mình (ép).
+		Site: siteOf(c),
 		// ?seller_id= nhận nhiều id (?seller_id=3,7 hoặc lặp khoá): sản phẩm của
 		// đơn thuộc BẤT KỲ seller nào trong đó. Một id = y như trước.
 		SellerIDs:    uintListQuery(c, "seller_id"),
@@ -321,6 +325,17 @@ func (h *Handlers) GetItem(c *gin.Context) {
 // four list endpoints the sidebar used to poll.
 // GET /api/action-counts
 func (h *Handlers) ActionCounts(c *gin.Context) {
+	if a := actor(c); a.Site != "" {
+		// Tài khoản bị giới hạn nơi sản xuất không có màn Chờ duyệt / Yêu cầu huỷ;
+		// ghi chú chỉ đếm cái gắn với đơn / batch nơi mình.
+		counts, err := h.svc.Order.ActionCountsForSite(a.Site)
+		if err != nil {
+			response.Fail(c, err)
+			return
+		}
+		response.OK(c, counts)
+		return
+	}
 	counts, err := h.svc.Order.ActionCounts(actor(c).Role)
 	if err != nil {
 		response.Fail(c, err)

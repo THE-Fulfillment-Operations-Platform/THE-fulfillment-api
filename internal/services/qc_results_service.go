@@ -381,6 +381,9 @@ func (s *QCService) ScanOrder(actor Actor, ref OrderScanRef) (*QCOrderScan, erro
 	if err != nil {
 		return nil, err
 	}
+	if err := SiteCanSeeOrder(s.repo, actor, id); err != nil {
+		return nil, err
+	}
 	orders, err := s.repo.Order.FindByIDsWithSeller([]uint{id})
 	if err != nil {
 		return nil, apperr.Internal("Không tra cứu được dữ liệu").Wrap(err)

@@ -44,7 +44,7 @@ func actor(c *gin.Context) services.Actor {
 	}
 	// The token's role may be stale; LoadAccess read the current one.
 	if acc := middleware.CurrentAccess(c); acc != nil {
-		a.Role, a.SellerID, a.Perms = acc.Role, acc.SellerID, acc.Perms
+		a.Role, a.SellerID, a.Perms, a.Site = acc.Role, acc.SellerID, acc.Perms, acc.Site
 	}
 	return a
 }

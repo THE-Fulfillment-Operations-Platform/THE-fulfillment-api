@@ -22,6 +22,11 @@ type Batch struct {
 	Note        string         `json:"note" gorm:"size:500"`
 	CreatedByID *uint          `json:"created_by_id"` // the Designer who created the batch
 	CreatedBy   *User          `json:"created_by,omitempty" gorm:"foreignKey:CreatedByID"`
+	// ProductionSite: xưởng in / cắt batch này (production_site.go), "BG" mặc định
+	// — cột NOT NULL DEFAULT 'BG' nên mọi batch cũ là Bắc Giang. Admin đổi bằng
+	// PATCH /api/batches/production-site; tài khoản bị giới hạn chỉ thấy batch
+	// cùng nơi.
+	ProductionSite string `json:"production_site" gorm:"size:8;not null;default:'BG'"`
 
 	Items []BatchItem `json:"items,omitempty" gorm:"foreignKey:BatchID"`
 	Links []BatchLink `json:"links,omitempty" gorm:"foreignKey:BatchID"`

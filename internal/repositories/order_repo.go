@@ -101,6 +101,9 @@ func (r *ImportRepository) List(p Page) ([]models.ImportJob, int64, error) {
 // batch, date range).
 type OrderFilter struct {
 	Page
+	// Site: nơi sản xuất của tài khoản bị giới hạn (handler ép từ quyền truy cập,
+	// không lấy từ URL) — chỉ còn đơn có phần trong batch của nơi đó. Rỗng = mọi nơi.
+	Site               string
 	SellerID           *uint
 	StoreID            *uint
 	SKUCode            string
@@ -568,6 +571,9 @@ func (r *OrderRepository) DuplicateStoreOrderIDs(storeOrderIDs []string) (map[st
 
 func (r *OrderRepository) baseQuery(f OrderFilter) *gorm.DB {
 	q := r.db.Model(&models.Order{})
+	if f.Site != "" {
+		q = q.Where(orderOnSiteSQL("orders.id"), f.Site)
+	}
 	if f.SellerID != nil {
 		q = q.Where("orders.seller_id = ?", *f.SellerID)
 	}
@@ -771,6 +777,9 @@ func (r *OrderRepository) InProductionIDs(orderIDs []uint) (map[uint]bool, error
 // ItemFilter captures item-view filters (store, sku, status, batch, date).
 type ItemFilter struct {
 	Page
+	// Site: nơi sản xuất của tài khoản bị giới hạn (handler ép từ quyền truy cập,
+	// không lấy từ URL) — chỉ còn sản phẩm có phần trong batch của nơi đó. Rỗng = mọi nơi.
+	Site     string
 	SellerID *uint
 	// SellerIDs is the multi-select seller box: items of orders of ANY of these
 	// sellers. Set together with SellerID, both apply (AND), so a fixed SellerID can
@@ -1207,6 +1216,9 @@ func (r *OrderItemRepository) FilesReadyIDs(ids []uint) (map[uint]bool, error) {
 func (r *OrderItemRepository) baseQuery(f ItemFilter) *gorm.DB {
 	q := r.db.Model(&models.OrderItem{}).
 		Joins("JOIN orders ON orders.id = order_items.order_id AND orders.deleted_at IS NULL")
+	if f.Site != "" {
+		q = q.Where(itemOnSiteSQL("order_items.id"), f.Site)
+	}
 	// This is the operational item list used by Orders/Items, design, batch, QC and
 	// packing. Cancelled lines are historical records, never work — so they are out
 	// by default. IncludeCancelled is the caller saying "I am looking for history,

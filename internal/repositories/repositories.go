@@ -78,6 +78,8 @@ type Repositories struct {
 
 	// ShippingChannel là danh mục "Đơn vị gửi" (THE, GKE…).
 	ShippingChannel *ShippingChannelRepository
+	// Site: nơi sản xuất — tài khoản bị giới hạn thấy / thao tác được gì (site_scope.go).
+	Site *SiteRepository
 }
 
 // New builds the repository bundle from a GORM handle.
@@ -110,5 +112,6 @@ func New(db *gorm.DB) *Repositories {
 		Chat:         &ChatRepository{db: db},
 
 		ShippingChannel: &ShippingChannelRepository{db: db},
+		Site:            &SiteRepository{db: db},
 	}
 }

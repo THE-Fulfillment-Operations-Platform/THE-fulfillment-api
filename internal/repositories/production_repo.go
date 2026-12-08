@@ -84,6 +84,12 @@ type BatchFilter struct {
 	// nhất trước — cột còn việc của bảng dùng để batch đến lượt trước nằm trên cùng
 	// và trang sau ("Xem thêm") nối tiếp đúng thứ tự.
 	Sort string
+	// ProductionSite: ô lọc "Nơi SX" (?production_site=BG|HN) — rỗng = mọi nơi.
+	ProductionSite string
+	// Site: nơi sản xuất của tài khoản bị giới hạn — handler ép từ quyền truy cập,
+	// không lấy từ URL. Đặt cùng ProductionSite thì cả hai cùng áp (AND), nên tài
+	// khoản HN gõ ?production_site=BG chỉ ra rỗng.
+	Site string
 }
 
 // BatchSortOldest: ?sort=oldest.
@@ -333,6 +339,12 @@ func (r *BatchRepository) FindByCode(code string) (*models.Batch, error) {
 
 func (r *BatchRepository) baseQuery(f BatchFilter) *gorm.DB {
 	q := r.db.Model(&models.Batch{})
+	if f.Site != "" {
+		q = q.Where("batches.production_site = ?", f.Site)
+	}
+	if f.ProductionSite != "" {
+		q = q.Where("batches.production_site = ?", f.ProductionSite)
+	}
 	if f.MaterialID != nil {
 		q = q.Where("material_id = ?", *f.MaterialID)
 	}

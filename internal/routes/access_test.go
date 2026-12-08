@@ -156,6 +156,8 @@ var routeCases = []routeCase{
 	{"POST", "/api/batches/1/remove-items", oDesignOps, nil},
 	{"PATCH", "/api/batches/1/status", oProdOps, nil},
 	{"POST", "/api/batches/1/scrap", oScrap, nil},
+	// Nơi sản xuất (anh Kiên 08/12): chỉ admin chuyển batch sang xưởng khác.
+	{"PATCH", "/api/batches/production-site", oAdminOwner, nil},
 
 	{"POST", "/api/qc/scan", oQCOps, nil},
 	{"POST", "/api/qc/scan-order", oQCOps, nil},

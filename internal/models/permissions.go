@@ -310,12 +310,16 @@ type Access struct {
 	Role     Role
 	SellerID *uint
 	Perms    map[string]bool
+	// Site: nơi sản xuất tài khoản bị giới hạn vào ("" = không giới hạn). Khác
+	// rỗng thì Perms đã là giao với danh sách cho phép (production_site.go).
+	Site string
 }
 
 // NewAccess builds an Access for a user.
 func NewAccess(u *User) *Access {
-	a := &Access{UserID: u.ID, Role: u.Role, SellerID: u.SellerID, Perms: map[string]bool{}}
-	for _, p := range EffectivePerms(u.Role, u.Permissions) {
+	a := &Access{UserID: u.ID, Role: u.Role, SellerID: u.SellerID, Perms: map[string]bool{},
+		Site: UserSite(u.Role, u.ProductionSite)}
+	for _, p := range EffectivePermsForUser(u) {
 		a.Perms[p] = true
 	}
 	return a

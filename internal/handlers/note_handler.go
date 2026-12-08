@@ -39,6 +39,9 @@ func (h *Handlers) ListNotes(c *gin.Context) {
 		EntityType:        c.Query("entity_type"),
 		EntityID:          uintQueryPtr(c, "entity_id"),
 		RequiredAttention: ra,
+		// Tài khoản bị giới hạn nơi sản xuất (ô ghi chú ở Tổng quan): chỉ ghi chú
+		// gắn với đơn / batch của nơi mình.
+		Site: siteOf(c),
 	}
 	rows, total, err := h.svc.Note.List(actor(c), f)
 	if err != nil {
@@ -126,6 +129,7 @@ func (h *Handlers) BulkDeleteNotes(c *gin.Context) {
 			EntityType:        in.EntityType,
 			EntityID:          in.EntityID,
 			RequiredAttention: in.RequiredAttention,
+			Site:              siteOf(c),
 		}
 		n, err := h.svc.Note.DeleteNotesMatching(actor(c), f)
 		if err != nil {

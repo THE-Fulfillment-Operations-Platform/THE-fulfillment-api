@@ -192,7 +192,8 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 	sellers := authd.Group("/sellers")
 	{
 		sellers.GET("", internalRead, h.ListSellers)
-		sellers.GET("/:id", internalRead, h.GetSeller)
+		// Chi tiết seller: không dành cho tài khoản bị giới hạn nơi sản xuất.
+		sellers.GET("/:id", internalRead, handlers.DenySiteRestricted(), h.GetSeller)
 		sellers.POST("", masterManage, h.CreateSeller)
 		sellers.PUT("/:id", masterManage, h.UpdateSeller)
 		sellers.DELETE("/:id", adminOwner, masterManage, h.DeleteSeller)
@@ -205,6 +206,8 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 	}
 
 	stores := authd.Group("/stores")
+	// Danh mục cửa hàng của seller: không dành cho tài khoản bị giới hạn nơi sản xuất.
+	stores.Use(handlers.DenySiteRestricted())
 	{
 		stores.GET("", internalRead, h.ListStores)
 		stores.GET("/:id", internalRead, h.GetStore)
@@ -268,6 +271,10 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 	// Tracking is edited from the journeys board and from CS lookup.
 	trackingManage := perm(manage(models.FeatJourneys), manage(models.FeatCS))
 	orders := authd.Group("/orders")
+	// Nơi sản xuất: mọi route /orders/:id/... của tài khoản bị giới hạn chỉ qua khi
+	// đơn có phần ở batch nơi mình (404 nếu không). Route không có :id (danh sách,
+	// import, quét, gửi hàng loạt) lọc / kiểm trong handler / service.
+	orders.Use(h.SiteGuardOrder("id"))
 	{
 		orders.GET("", orderRead, h.ListOrders)
 		orders.GET("/:id", orderRead, h.GetOrder)
@@ -287,7 +294,7 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 		// (PRODUCTION / QC hold no orders "manage" tick, so the route gate is read-only).
 		orders.GET("/:id/warranty-info", orderRead, h.WarrantyInfo)
 		orders.GET("/:id/warranties", orderRead, h.ListWarranties)
-		orders.POST("/:id/warranty", orderRead, h.CreateWarranty)
+		orders.POST("/:id/warranty", orderRead, handlers.DenySiteRestricted(), h.CreateWarranty)
 		orders.DELETE("/:id", adminOwner, ordersManage, h.DeleteOrder)
 		orders.POST("/bulk-delete", adminOwner, ordersManage, h.BulkDeleteOrders)
 		// Send QC-finished orders to THE. This is the step that ends the factory
@@ -302,7 +309,7 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 		// Pick an order's "Đơn vị gửi" — from the scan box (an unknown one must be
 		// picked before printing) or the order page. Whoever runs the ship queue or
 		// edits orders; re-checked in the service.
-		orders.PUT("/:id/shipping-channel", perm(manage(models.FeatShipQueue), manage(models.FeatOrders)), h.SetOrderShippingChannel)
+		orders.PUT("/:id/shipping-channel", perm(manage(models.FeatShipQueue), manage(models.FeatOrders)), h.SiteGuardShipOrder("id"), h.SetOrderShippingChannel)
 		orders.PATCH("/:id/tracking", trackingManage, h.UpdateOrderTracking)
 		// Bulk tracking assignment from the CS Excel: template → preview (dry run,
 		// nothing written) → commit (only the confirmed assignments). Same guard as
@@ -325,9 +332,9 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 		// admin — it refunds or voids a paid label).
 		orders.POST("/the/preflight", shipManage, h.PreflightTHE)
 		orders.GET("/:id/the/shipments", orderRead, h.OrderTHEShipments)
-		orders.GET("/:id/the/label", orderRead, h.OrderTHELabel)
+		orders.GET("/:id/the/label", orderRead, h.SiteGuardShipOrder("id"), h.OrderTHELabel)
 		// Label bought outside (link from the Excel import): downloaded server-side.
-		orders.GET("/:id/label/external", orderRead, h.OrderExternalLabel)
+		orders.GET("/:id/label/external", orderRead, h.SiteGuardShipOrder("id"), h.OrderExternalLabel)
 		// Needs the link gone (to switch to a THE label): same guard as editing the order.
 		orders.DELETE("/:id/label/external", ordersManage, h.ClearOrderExternalLabel)
 		// Ask THE now: drops a label THE has cancelled (read-only otherwise).
@@ -406,6 +413,8 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 	// queue and the review detail both make.
 	itemRead := perm(view(models.FeatOrders), view(models.FeatDashboard))
 	items := authd.Group("/items")
+	// Nơi sản xuất: /items/:id chỉ qua khi sản phẩm có phần ở batch nơi mình.
+	items.Use(h.SiteGuardItem("id"))
 	{
 		items.GET("", itemRead, h.ListItems)
 		items.GET("/export.xlsx", itemRead, h.ExportItemsXLSX)
@@ -439,6 +448,9 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 	batchRead := perm(view(models.FeatBatches), view(models.FeatProduction))
 	batchManage := perm(manage(models.FeatBatches))
 	batches := authd.Group("/batches")
+	// Nơi sản xuất: /batches/:id/... chỉ qua khi batch thuộc nơi mình (404 nếu
+	// không) — chi tiết, nhật ký, file in / cắt, chuyển chặng, huỷ tấm hỏng.
+	batches.Use(h.SiteGuardBatch("id"))
 	{
 		batches.GET("", perm(view(models.FeatBatches), view(models.FeatProduction), view(models.FeatDashboard)), h.ListBatches)
 		// Bảng sản xuất: số batch mỗi chặng (ô Trạng thái + dòng tách ở đầu cột) và
@@ -473,6 +485,9 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 		// Huỷ batch: ngược lại với xoá. Xoá là undo của lệnh gom (chưa ai đụng
 		// vào, xoá sạch dấu vết); huỷ là ghi nhận một tấm đã in/cắt hỏng thật.
 		batches.POST("/:id/scrap", perm(manage(models.FeatBatchScrap)), h.ScrapBatch)
+		// Nơi sản xuất (anh Kiên 08/12): admin chuyển một / nhiều batch sang xưởng
+		// khác. Tài khoản bị giới hạn nơi không bao giờ là admin (models.RoleCanHaveSite).
+		batches.PATCH("/production-site", adminOwner, h.SetBatchProductionSite)
 	}
 
 	// QC. "Xem" is scanning to look an item up; "Thao tác" is the verdict.
@@ -503,10 +518,10 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 	baskets := authd.Group("/baskets")
 	{
 		baskets.GET("", basketView, h.ListBaskets)
-		baskets.GET("/order/:id", basketView, h.BasketForOrder)
+		baskets.GET("/order/:id", basketView, h.SiteGuardOrder("id"), h.BasketForOrder)
 		baskets.POST("/lookup", basketView, h.LookupBasket)
 		baskets.POST("", basketManage, h.CreateBasket)
-		baskets.POST("/:id/release", basketManage, h.ReleaseBasket)
+		baskets.POST("/:id/release", basketManage, h.SiteGuardBasket("id"), h.ReleaseBasket)
 	}
 
 	// Packing (the older station flow, still reachable off-menu) belongs to
@@ -514,7 +529,7 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 	packing := authd.Group("/packing")
 	{
 		packing.POST("/scan", shipManage, h.PackingScan)
-		packing.GET("/order/:id", perm(view(models.FeatShipQueue)), h.GetOrderPackage)
+		packing.GET("/order/:id", perm(view(models.FeatShipQueue)), h.SiteGuardOrder("id"), h.GetOrderPackage)
 	}
 
 	// Handoffs — creating one is the ship queue's / journeys board's job;
@@ -524,7 +539,7 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 		handoffManage := perm(manage(models.FeatShipQueue), manage(models.FeatJourneys))
 		handoffs.POST("", handoffManage, h.CreateHandoff)
 		handoffs.GET("", perm(view(models.FeatShipQueue), view(models.FeatJourneys), view(models.FeatDashboard)), h.ListHandoffs)
-		handoffs.POST("/:id/ship", handoffManage, h.MarkHandoffShipped)
+		handoffs.POST("/:id/ship", handoffManage, h.SiteGuardHandoff("id"), h.MarkHandoffShipped)
 	}
 
 	// Notes / required attention.

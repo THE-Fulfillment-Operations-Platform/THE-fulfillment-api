@@ -125,6 +125,11 @@ func (s *PackingService) Scan(actor Actor, in PackingScanInput) (*PackingResult,
 	if err != nil {
 		return nil, err
 	}
+	// Tài khoản bị giới hạn nơi sản xuất: đơn phải thuộc nơi mình và không còn
+	// phần ở xưởng khác (đóng gói là bước xuất kho).
+	if err := SiteCanShipOrder(s.repo, actor, item.OrderID); err != nil {
+		return nil, err
+	}
 	order, err := s.repo.Order.FindByID(item.OrderID)
 	if err != nil {
 		return nil, apperr.Internal("could not load order").Wrap(err)
@@ -287,8 +292,18 @@ func (s *PackingService) resolvePackage(in HandoffInput) (*models.Package, error
 // consulted for a label/tracking number; in the MVP it reports unsupported and
 // the handoff is recorded as a manual handover.
 func (s *PackingService) CreateHandoff(actor Actor, in HandoffInput) (*models.Handoff, error) {
+	// Nơi sản xuất: kiểm theo đơn gửi lên TRƯỚC khi tra kiện (đơn nơi khác = như
+	// không có), rồi kiểm lại theo đơn của kiện bên dưới.
+	if in.OrderID != nil {
+		if err := SiteCanShipOrder(s.repo, actor, *in.OrderID); err != nil {
+			return nil, err
+		}
+	}
 	pkg, err := s.resolvePackage(in)
 	if err != nil {
+		return nil, err
+	}
+	if err := SiteCanShipOrder(s.repo, actor, pkg.OrderID); err != nil {
 		return nil, err
 	}
 	for _, l := range pkg.Items {
@@ -380,6 +395,12 @@ func (s *PackingService) CreateHandoff(actor Actor, in HandoffInput) (*models.Ha
 // ListHandoffs returns handoffs.
 func (s *PackingService) ListHandoffs(page repositories.Page) ([]models.Handoff, int64, error) {
 	return s.repo.Handoff.List(page.Normalize())
+}
+
+// ListHandoffsForSite: như ListHandoffs cho tài khoản bị giới hạn nơi sản xuất
+// (chỉ phiếu của đơn có phần ở batch nơi site); site rỗng = ListHandoffs.
+func (s *PackingService) ListHandoffsForSite(page repositories.Page, site string) ([]models.Handoff, int64, error) {
+	return s.repo.Handoff.ListForSite(page.Normalize(), site)
 }
 
 // MarkShippedInput records the tracking number for a dispatched handoff.

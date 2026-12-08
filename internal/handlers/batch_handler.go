@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"the-fulfillment/backend/internal/models"
 	"the-fulfillment/backend/internal/repositories"
 	"the-fulfillment/backend/internal/response"
 	"the-fulfillment/backend/internal/services"
@@ -46,7 +47,12 @@ func (h *Handlers) ListBatches(c *gin.Context) {
 // BatchStageCounts đếm batch theo chặng dưới cùng bộ lọc của GET /api/batches
 // (trừ status / stage / open). GET /api/batches/stage-counts
 func (h *Handlers) BatchStageCounts(c *gin.Context) {
-	out, err := h.svc.Batch.StageCounts(batchFilterFrom(c))
+	f := batchFilterFrom(c)
+	if f.ProductionSite != "" && !models.IsKnownSite(f.ProductionSite) {
+		response.Fail(c, badRequest("production_site không hợp lệ: "+f.ProductionSite))
+		return
+	}
+	out, err := h.svc.Batch.StageCounts(f)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -57,7 +63,7 @@ func (h *Handlers) BatchStageCounts(c *gin.Context) {
 // BatchFilterOptions trả chất liệu / seller / ưu tiên đang có trong batch, kèm số
 // batch. GET /api/batches/filter-options
 func (h *Handlers) BatchFilterOptions(c *gin.Context) {
-	out, err := h.svc.Batch.FilterOptions()
+	out, err := h.svc.Batch.FilterOptionsForSite(siteOf(c))
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -75,6 +81,9 @@ func checkBatchStages(f repositories.BatchFilter) error {
 	}
 	if f.Sort != "" && f.Sort != "newest" && f.Sort != repositories.BatchSortOldest {
 		return badRequest("sort không hợp lệ: " + f.Sort + " (newest | oldest)")
+	}
+	if f.ProductionSite != "" && !models.IsKnownSite(f.ProductionSite) {
+		return badRequest("production_site không hợp lệ: " + f.ProductionSite)
 	}
 	return nil
 }
@@ -128,6 +137,10 @@ func batchFilterFrom(c *gin.Context) repositories.BatchFilter {
 		Stages: stringListQuery(c, "stage"),
 		// ?sort=oldest — cũ nhất trước (cột còn việc của bảng); mặc định mới nhất trước.
 		Sort: strings.TrimSpace(c.Query("sort")),
+		// ?production_site=BG|HN — ô lọc "Nơi SX".
+		ProductionSite: models.NormalizeSite(c.Query("production_site")),
+		// Tài khoản bị giới hạn nơi sản xuất: ép, không lấy từ URL.
+		Site: siteOf(c),
 	}
 }
 
@@ -387,6 +400,22 @@ func (h *Handlers) CommitBatchLinkImport(c *gin.Context) {
 		return
 	}
 	res, err := h.svc.Batch.CommitBatchLinkImport(actor(c), in)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
+// SetBatchProductionSite chuyển nơi sản xuất cho một hoặc nhiều batch (admin).
+// PATCH /api/batches/production-site  { batch_ids: [..], production_site: "HN" }
+func (h *Handlers) SetBatchProductionSite(c *gin.Context) {
+	var in services.SetBatchSiteInput
+	if err := c.ShouldBindJSON(&in); err != nil {
+		response.Fail(c, badRequest("Dữ liệu không hợp lệ"))
+		return
+	}
+	res, err := h.svc.Batch.SetProductionSite(actor(c), in)
 	if err != nil {
 		response.Fail(c, err)
 		return

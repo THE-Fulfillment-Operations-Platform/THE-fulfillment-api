@@ -217,6 +217,18 @@ func (s *OrderService) ActionCounts(role models.Role) (repositories.ActionCounts
 	return s.repo.ActionCounts(role)
 }
 
+// ActionCountsForSite: số trên thanh bên của tài khoản bị giới hạn nơi sản xuất —
+// chỉ ghi chú cần xử lý gắn với đơn / batch nơi site; Chờ duyệt / Yêu cầu huỷ = 0
+// (họ không có hai màn đó).
+func (s *OrderService) ActionCountsForSite(site string) (repositories.ActionCounts, error) {
+	yes := true
+	n, err := s.repo.Note.CountByFilter(repositories.NoteFilter{RequiredAttention: &yes, Site: site})
+	if err != nil {
+		return repositories.ActionCounts{}, apperr.Internal("Không đếm được ghi chú").Wrap(err)
+	}
+	return repositories.ActionCounts{Notes: n}, nil
+}
+
 // ---------- Design queue ----------
 
 // DesignQueue lists items that still need design work (mockup/print/cut not ready).

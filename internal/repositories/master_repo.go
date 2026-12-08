@@ -83,7 +83,9 @@ func (r *UserRepository) RestoreWith(u *models.User) error {
 			"role":          u.Role,
 			"seller_id":     u.SellerID,
 			"is_active":     u.IsActive,
-			"permissions":   u.Permissions,
+			// Khôi phục = tài khoản như vừa tạo: nơi sản xuất theo form tạo mới.
+			"production_site": u.ProductionSite,
+			"permissions":     u.Permissions,
 		}).Error
 }
 
