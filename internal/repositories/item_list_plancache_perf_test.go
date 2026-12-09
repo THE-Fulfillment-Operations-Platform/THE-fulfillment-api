@@ -33,6 +33,9 @@ func TestItemListPlanCachePerf(t *testing.T) {
 	if !strings.Contains(dsn, "perf") || strings.Contains(dsn, "supabase") {
 		t.Fatalf("từ chối: chỉ DB cục bộ có tên chứa 'perf'")
 	}
+	if !localPerfDSN(dsn) {
+		t.Skip("FFM_PERF_DSN không trỏ vào socket / localhost — bỏ qua")
+	}
 	prepare := os.Getenv("FFM_PERF_PREPARE") != "0"
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: gormlogger.Default.LogMode(gormlogger.Silent), PrepareStmt: prepare})
 	if err != nil {
@@ -76,6 +79,16 @@ func TestItemListPlanCachePerf(t *testing.T) {
 	var gen int64
 	db.Raw("SELECT coalesce(sum(generic_plans),0) FROM pg_prepared_statements").Scan(&gen)
 	fmt.Printf("pg_prepared_statements: tổng lần dùng kế hoạch chung = %d\n", gen)
+}
+
+// localPerfDSN: host là socket (bắt đầu bằng /) hoặc localhost / 127.0.0.1 / ::1.
+func localPerfDSN(dsn string) bool {
+	for _, f := range strings.Fields(dsn) {
+		if v, ok := strings.CutPrefix(f, "host="); ok {
+			return strings.HasPrefix(v, "/") || v == "localhost" || v == "127.0.0.1" || v == "::1"
+		}
+	}
+	return false
 }
 
 func tp(t time.Time) *time.Time  { return &t }

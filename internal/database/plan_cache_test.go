@@ -8,7 +8,7 @@ import (
 
 func TestDialector_PlanCacheMode(t *testing.T) {
 	base := config.Config{DBHost: "127.0.0.1", DBPort: "5432", DBUser: "u", DBPassword: "p", DBName: "d", DBSSLMode: "disable"}
-	for _, mode := range []string{"", "auto", "force_custom_plan", "force_generic_plan"} {
+	for _, mode := range []string{"auto", "force_custom_plan", "force_generic_plan"} {
 		c := base
 		c.DBPlanCacheMode = mode
 		if _, err := dialector(&c); err != nil {

@@ -44,6 +44,13 @@ func Connect(cfg *config.Config) (*gorm.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database: underlying sql.DB: %w", err)
 	}
+	// One line so a deploy can be checked in the container log (see dialector).
+	var planMode string
+	if err := db.Raw("SHOW plan_cache_mode").Scan(&planMode).Error; err != nil {
+		log.Printf("database: SHOW plan_cache_mode: %v", err)
+	} else {
+		log.Printf("DB plan_cache_mode=%s", planMode)
+	}
 	// Pool sizing comes from config (defaults tuned for a 2 vCPU / 4 GB VPS that
 	// also hosts Postgres). MaxIdleTime releases idle conns back to Postgres so a
 	// nightly-quiet ops tool doesn't pin memory; MaxLifetime recycles conns so a
@@ -149,7 +156,7 @@ func touchPool(sqlDB *sql.DB, n int, timeout time.Duration) int {
 // validPlanCacheModes are the values Postgres accepts for plan_cache_mode.
 var validPlanCacheModes = map[string]bool{"auto": true, "force_custom_plan": true, "force_generic_plan": true}
 
-// dialector opens the pgx pool behind GORM and, when cfg.DBPlanCacheMode is set,
+// dialector opens the pgx pool behind GORM and
 // runs `SET plan_cache_mode` on every NEW connection.
 //
 // Why: PrepareStmt keeps one server-side prepared statement per query per
@@ -163,9 +170,6 @@ var validPlanCacheModes = map[string]bool{"auto": true, "force_custom_plan": tru
 // app cannot run there anyway. A failed SET is logged, never fatal.
 func dialector(cfg *config.Config) (gorm.Dialector, error) {
 	mode := cfg.DBPlanCacheMode
-	if mode == "" {
-		return postgres.Open(cfg.DSN()), nil
-	}
 	if !validPlanCacheModes[mode] {
 		return nil, fmt.Errorf("DB_PLAN_CACHE_MODE=%q: want auto, force_custom_plan or force_generic_plan", mode)
 	}
