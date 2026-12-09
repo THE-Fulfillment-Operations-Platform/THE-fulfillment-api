@@ -51,26 +51,12 @@ func (h *Handlers) LookupBasket(c *gin.Context) {
 	if !bindJSON(c, &in) {
 		return
 	}
-	res, err := h.svc.Basket.Lookup(in.Code)
+	// Tài khoản bị giới hạn nơi sản xuất: service kiểm đơn ngay khi tra ra, trước
+	// khi dựng kết quả (đơn nơi khác = như không có; tách 2 nơi → 403).
+	res, err := h.svc.Basket.Lookup(actor(c), in.Code)
 	if err != nil {
 		response.Fail(c, err)
 		return
-	}
-	// Tài khoản bị giới hạn nơi sản xuất: mã của đơn nơi khác = như không có;
-	// đơn còn phần ở xưởng khác thì 403 (giỏ là bước đóng gói).
-	if a := actor(c); a.Site != "" && res != nil {
-		var orderID uint
-		if res.Basket != nil {
-			orderID = res.Basket.OrderID
-		} else if res.Order != nil {
-			orderID = res.Order.OrderID
-		}
-		if orderID != 0 {
-			if err := h.svc.Site.CanShipOrders(a, []uint{orderID}); err != nil {
-				response.Fail(c, err)
-				return
-			}
-		}
 	}
 	response.OK(c, res)
 }

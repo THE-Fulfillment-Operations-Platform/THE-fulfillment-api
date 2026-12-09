@@ -104,15 +104,16 @@ func (s *PackingService) ShipOrdersToCarrierWith(ctx context.Context, actor Acto
 	if len(orderIDs) == 0 {
 		return nil, apperr.BadRequest("Chưa chọn đơn nào để gửi")
 	}
+	if len(orderIDs) > MaxShipBatch {
+		return nil, apperr.BadRequest(fmt.Sprintf("Chọn tối đa %d đơn mỗi lần", MaxShipBatch))
+	}
 	// Tài khoản bị giới hạn nơi sản xuất: MỌI đơn phải thuộc nơi mình và không còn
-	// phần ở xưởng khác, kiểm hết trước khi gửi đơn nào.
+	// phần ở xưởng khác, kiểm hết trước khi gửi đơn nào. Sau giới hạn số đơn, để
+	// một request nhiều ID không kéo theo chừng ấy câu kiểm.
 	for _, id := range orderIDs {
 		if err := SiteCanShipOrder(s.repo, actor, id); err != nil {
 			return nil, err
 		}
-	}
-	if len(orderIDs) > MaxShipBatch {
-		return nil, apperr.BadRequest(fmt.Sprintf("Chọn tối đa %d đơn mỗi lần", MaxShipBatch))
 	}
 	cfg, cli, err := s.theFor(opts)
 	if err != nil {

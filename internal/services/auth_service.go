@@ -55,6 +55,7 @@ func (s *AuthService) Login(email, password string, ip string) (*LoginResult, er
 		"AUTH_LOGIN", "user", &user.ID, "User logged in", nil)
 
 	user.FillEffectivePermissions()
+	user.FillEffectiveSite()
 	return &LoginResult{Token: token, ExpiresAt: expiresAt, User: user}, nil
 }
 
@@ -68,5 +69,6 @@ func (s *AuthService) Me(userID uint) (*models.User, error) {
 		return nil, apperr.Internal("lookup failed").Wrap(err)
 	}
 	user.FillEffectivePermissions()
+	user.FillEffectiveSite()
 	return user, nil
 }

@@ -111,6 +111,14 @@ func UserSite(role Role, stored string) string {
 	return NormalizeSite(stored)
 }
 
+// FillEffectiveSite: production_site trả cho CHÍNH tài khoản (login, /api/me) là
+// nơi đang áp thật (UserSite) — vai trò không gán được nơi luôn "", mã được chuẩn
+// hoá — để web hiện đúng nhãn "Xưởng …" như máy chủ đang lọc. Chỉ cho câu trả
+// lời, không lưu lại.
+func (u *User) FillEffectiveSite() {
+	u.ProductionSite = UserSite(u.Role, u.ProductionSite)
+}
+
 // EffectivePermsForUser = EffectivePerms, rồi giao với danh sách cho phép nếu tài
 // khoản bị giới hạn nơi sản xuất.
 func EffectivePermsForUser(u *User) []string {

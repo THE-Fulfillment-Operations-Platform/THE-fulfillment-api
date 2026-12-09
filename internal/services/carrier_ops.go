@@ -271,6 +271,18 @@ func (s *CarrierService) PreflightTHE(ctx context.Context, actor Actor, orderIDs
 	if !actor.Can(models.Manage(models.FeatShipQueue)) {
 		return nil, apperr.Forbidden("Bạn không có quyền gửi hàng cho THE")
 	}
+	// Cùng giới hạn số đơn như gửi hàng (web luôn gửi tối đa 200 / lượt), kiểm
+	// TRƯỚC: kể cả khi THE đang tắt, và trước vòng kiểm nơi sản xuất bên dưới.
+	orderIDs = dedupeIDs(orderIDs)
+	if len(orderIDs) > MaxShipBatch {
+		return nil, apperr.BadRequest(fmt.Sprintf("Chọn tối đa %d đơn mỗi lần", MaxShipBatch))
+	}
+	// Tài khoản bị giới hạn nơi sản xuất: mọi đơn phải thuộc nơi mình, không tách 2 nơi.
+	for _, id := range orderIDs {
+		if err := SiteCanShipOrder(s.repo, actor, id); err != nil {
+			return nil, err
+		}
+	}
 	out := &Preflight{Orders: []PreflightOrder{}}
 	c, err := s.loadConfig()
 	if err != nil {
@@ -284,10 +296,6 @@ func (s *CarrierService) PreflightTHE(ctx context.Context, actor Actor, orderIDs
 	if !v.Ready {
 		out.Problem = v.Problem
 		return out, nil
-	}
-	orderIDs = dedupeIDs(orderIDs)
-	if len(orderIDs) > MaxShipBatch {
-		return nil, apperr.BadRequest(fmt.Sprintf("Chọn tối đa %d đơn mỗi lần", MaxShipBatch))
 	}
 	for _, id := range orderIDs {
 		o, err := s.repo.Order.FindByID(id)

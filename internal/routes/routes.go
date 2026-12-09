@@ -338,7 +338,9 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 		// Needs the link gone (to switch to a THE label): same guard as editing the order.
 		orders.DELETE("/:id/label/external", ordersManage, h.ClearOrderExternalLabel)
 		// Ask THE now: drops a label THE has cancelled (read-only otherwise).
-		orders.POST("/:id/the/check", orderRead, h.CheckOrderOnTHE)
+		// Có thể gỡ label THE đã huỷ, nên tài khoản bị giới hạn nơi sản xuất không
+		// chạy được trên đơn còn phần ở xưởng khác.
+		orders.POST("/:id/the/check", orderRead, h.SiteGuardShipOrder("id"), h.CheckOrderOnTHE)
 		orders.POST("/:id/the/cancel", adminOwner, h.CancelOrderTHEShipment)
 	}
 

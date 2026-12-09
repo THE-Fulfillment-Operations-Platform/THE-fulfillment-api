@@ -516,8 +516,10 @@ func TestSiteScope_ScansAndShipping(t *testing.T) {
 		{"POST", "/api/handoffs", j(`{"order_id":%d}`, f.orderBG.ID), 404, ""},
 		{"POST", "/api/baskets", j(`{"order_id":%d}`, f.orderBG.ID), 404, ""},
 		{"POST", "/api/baskets/lookup", j(`{"code":%q}`, f.orderBG.InternalCode), 404, ""},
+		{"POST", fmt.Sprintf("/api/orders/%d/the/check", f.orderBG.ID), "", 404, ""},
 		// Đơn chưa vào batch nào: không thuộc HN.
 		{"POST", "/api/orders/ship-to-carrier", j(`{"order_ids":[%d]}`, f.orderNoBatch.ID), 404, ""},
+		{"POST", "/api/baskets/lookup", j(`{"code":%q}`, f.orderNoBatch.InternalCode), 404, ""},
 		// Đơn tách 2 nơi: 403 kèm lý do.
 		{"POST", "/api/orders/label-scan", j(`{"code":%q}`, f.orderSplit.InternalCode), 403, "xưởng BG"},
 		{"POST", "/api/orders/ship-scan", j(`{"code":%q}`, f.orderSplit.InternalCode), 403, "xưởng BG"},
@@ -527,6 +529,8 @@ func TestSiteScope_ScansAndShipping(t *testing.T) {
 		{"POST", "/api/handoffs", j(`{"order_id":%d}`, f.orderSplit.ID), 403, "xưởng BG"},
 		{"POST", "/api/baskets", j(`{"order_id":%d}`, f.orderSplit.ID), 403, "xưởng BG"},
 		{"POST", "/api/baskets/lookup", j(`{"code":%q}`, f.orderSplit.InternalCode), 403, "xưởng BG"},
+		// Hỏi THE có thể gỡ label đã huỷ: là bước xuất kho.
+		{"POST", fmt.Sprintf("/api/orders/%d/the/check", f.orderSplit.ID), "", 403, "xưởng BG"},
 	}
 	for _, c := range cases {
 		code, r, body := h.do(c.method, c.path, "hnops", c.body)
@@ -564,6 +568,46 @@ func TestSiteScope_ScansAndShipping(t *testing.T) {
 		code, _, body := h.do(c.method, c.path, "hnops", c.body)
 		if code != c.want {
 			t.Errorf("%s %s (HN) as hnops: %d, muốn %d — %s", c.method, c.path, code, c.want, body)
+		}
+	}
+	// Tra giỏ: đơn / tem / nhãn giỏ thuộc BG trả ĐÚNG câu "không thấy" như mã không
+	// có — không lộ là đơn BG tồn tại (kể cả đơn không giỏ, không dựng được kết quả).
+	for _, c := range []struct{ code, ghost, want string }{
+		{f.orderBG.InternalCode, "999999", "Không tìm thấy đơn nào khớp mã vừa quét"},
+		{f.orderNoBatch.InternalCode, "999998", "Không tìm thấy đơn nào khớp mã vừa quét"},
+		{f.itemBG.InternalCode, "999999_1/1", "Không tìm thấy sản phẩm nào khớp mã vừa quét"},
+		{fmt.Sprintf("GIO-%d", f.basketBG.Number), "", fmt.Sprintf("Giỏ số %d đang trống — không có đơn nào trong giỏ này", f.basketBG.Number)},
+	} {
+		code, r, body := h.do("POST", "/api/baskets/lookup", "hnops", j(`{"code":%q}`, c.code))
+		if code != http.StatusNotFound || r.Error == nil || r.Error.Message != c.want {
+			t.Errorf("tra giỏ %q as hnops: %d %s, muốn 404 %q", c.code, code, body, c.want)
+		}
+		if c.ghost != "" {
+			if gc, gr, gbody := h.do("POST", "/api/baskets/lookup", "hnops", j(`{"code":%q}`, c.ghost)); gc != code || gr.Error == nil || gr.Error.Message != c.want {
+				t.Errorf("mã không có %q: %d %s, phải giống hệt mã BG %q", c.ghost, gc, gbody, c.code)
+			}
+		}
+		// Admin vẫn tra ra.
+		if code, _, body := h.do("POST", "/api/baskets/lookup", "admin", j(`{"code":%q}`, c.code)); code == http.StatusNotFound && c.code != f.orderNoBatch.InternalCode {
+			t.Errorf("tra giỏ %q as admin: %d %s", c.code, code, body)
+		}
+	}
+	// Quá số đơn mỗi lượt: 400 giới hạn TRƯỚC khi kiểm nơi (đơn đầu là BG vẫn ra 400,
+	// không phải 404), cả gửi hàng lẫn preflight; preflight giới hạn cả với admin.
+	many := make([]string, 0, services.MaxShipBatch+1)
+	many = append(many, fmt.Sprint(f.orderBG.ID))
+	for i := 0; len(many) <= services.MaxShipBatch; i++ {
+		many = append(many, fmt.Sprint(900000+i))
+	}
+	manyBody := `{"order_ids":[` + strings.Join(many, ",") + `]}`
+	for _, c := range []struct{ path, who string }{
+		{"/api/orders/ship-to-carrier", "hnops"},
+		{"/api/orders/the/preflight", "hnops"},
+		{"/api/orders/the/preflight", "admin"},
+	} {
+		code, r, body := h.do("POST", c.path, c.who, manyBody)
+		if code != http.StatusBadRequest || r.Error == nil || !strings.Contains(r.Error.Message, fmt.Sprintf("tối đa %d đơn", services.MaxShipBatch)) {
+			t.Errorf("%s %d đơn as %s: %d %s, muốn 400 giới hạn", c.path, len(many), c.who, code, truncate(body))
 		}
 	}
 	// QC Đạt / Hỏng một sản phẩm còn phần ở BG: 403.
@@ -766,6 +810,91 @@ func TestSiteScope_UserForm(t *testing.T) {
 	if !strings.Contains(string(r.Data), `"production_site":"HN"`) {
 		t.Errorf("danh sách user thiếu production_site HN: %s", string(r.Data))
 	}
+}
+
+// Login và /api/me trả nơi THỰC đang áp (UserSite), không phải giá trị thô trong DB:
+// admin lỡ có nơi trong DB (API không cho, chỉ sửa tay DB) → "" và đủ quyền admin;
+// mã viết thường / có khoảng trắng → chuẩn hoá, quyền thu hẹp.
+func TestSiteScope_MeReturnsEffectiveSite(t *testing.T) {
+	h := newSiteHarness(t)
+	hash, err := auth.HashPassword("secret1")
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	for _, u := range []struct {
+		email  string
+		role   models.Role
+		stored string
+	}{
+		{"oddadmin@t", models.RoleAdmin, "HN"},
+		{"lowerhn@t", models.RoleProduction, " hn "},
+	} {
+		row := &models.User{Email: u.email, PasswordHash: hash, FullName: u.email, Role: u.role, IsActive: true}
+		if err := h.db.Create(row).Error; err != nil {
+			t.Fatalf("seed %s: %v", u.email, err)
+		}
+		if err := h.db.Model(row).Update("production_site", u.stored).Error; err != nil {
+			t.Fatalf("site %s: %v", u.email, err)
+		}
+	}
+	type meUser struct {
+		ProductionSite       string   `json:"production_site"`
+		EffectivePermissions []string `json:"effective_permissions"`
+	}
+	for _, c := range []struct {
+		email, want string
+		narrowed    bool
+	}{
+		{"oddadmin@t", "", false},
+		{"lowerhn@t", models.SiteHN, true},
+	} {
+		code, r, body := h.do("POST", "/api/auth/login", "", fmt.Sprintf(`{"email":%q,"password":"secret1"}`, c.email))
+		if code != http.StatusOK {
+			t.Fatalf("login %s: %d %s", c.email, code, body)
+		}
+		var lr struct {
+			Token string `json:"token"`
+			User  meUser `json:"user"`
+		}
+		if err := json.Unmarshal(r.Data, &lr); err != nil {
+			t.Fatalf("login %s: %v", c.email, err)
+		}
+		h.tokens[c.email] = lr.Token
+		_, r, body = h.do("GET", "/api/me", c.email, "")
+		var me meUser
+		if err := json.Unmarshal(r.Data, &me); err != nil {
+			t.Fatalf("me %s: %v (%s)", c.email, err, body)
+		}
+		for what, got := range map[string]meUser{"login": lr.User, "/api/me": me} {
+			if got.ProductionSite != c.want {
+				t.Errorf("%s %s: production_site=%q, muốn %q", what, c.email, got.ProductionSite, c.want)
+			}
+			outside := 0
+			for _, p := range got.EffectivePermissions {
+				if !models.SiteAllowedPerm(p) {
+					outside++
+				}
+			}
+			if c.narrowed && outside > 0 {
+				t.Errorf("%s %s: còn %d quyền ngoài danh sách cho phép", what, c.email, outside)
+			}
+			if !c.narrowed && outside == 0 {
+				t.Errorf("%s %s: admin bị thu hẹp quyền %v", what, c.email, got.EffectivePermissions)
+			}
+		}
+	}
+	// Máy chủ cũng lọc đúng như thế: admin lệch không bị giới hạn.
+	if code, _, body := h.do("GET", "/api/stores", "oddadmin@t", ""); code == http.StatusForbidden {
+		t.Errorf("admin có nơi lệch trong DB bị chặn như tài khoản xưởng: %s", body)
+	}
+}
+
+// truncate: rút gọn body dài trong thông báo lỗi test.
+func truncate(s string) string {
+	if len(s) > 300 {
+		return s[:300] + "…"
+	}
+	return s
 }
 
 // xlsxCodes: mọi ô chữ trong mọi sheet của file .xlsx (để soát có lộ mã nào không).

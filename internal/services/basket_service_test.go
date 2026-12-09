@@ -181,19 +181,19 @@ func TestBasket_LookupByAnyCode(t *testing.T) {
 	g, _, _ := svc.Create(qcActor, o.ID)
 
 	for _, code := range []string{"GIO-1", "gio1", "GIỎ 1", "1", " 1 ", "100040", "SO-100040", "100040_1"} {
-		res, err := svc.Lookup(code)
+		res, err := svc.Lookup(Actor{}, code)
 		if err != nil || res.Basket == nil || res.Basket.ID != g.ID {
 			t.Fatalf("quét %q phải ra giỏ 1: %+v err=%v", code, res, err)
 		}
 	}
-	_, err := svc.Lookup("GIO-7")
+	_, err := svc.Lookup(Actor{}, "GIO-7")
 	wantHTTP(t, "giỏ trống", err, 404)
-	_, err = svc.Lookup("999999")
+	_, err = svc.Lookup(Actor{}, "999999")
 	wantHTTP(t, "mã đơn không có", err, 404)
 
 	// Đơn chưa có giỏ: màn hình được mời tạo giỏ.
 	o2 := seedQCResultOrder(t, db, "100041", models.StatusQCPassed, models.StatusCut, models.StatusPending)
-	res, err := svc.Lookup("100041")
+	res, err := svc.Lookup(Actor{}, "100041")
 	if err != nil || res.Basket != nil || !res.NeedsBasket || res.Order == nil || res.Order.TotalItems != 3 {
 		t.Fatalf("đơn chưa có giỏ phải mời tạo giỏ: %+v err=%v", res, err)
 	}

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"net/http"
 	"strings"
 
 	"the-fulfillment/backend/internal/apperr"
@@ -57,6 +58,17 @@ func SiteCanShipOrder(repo *repositories.Repositories, a Actor, orderID uint) er
 		return SplitOrderError(others)
 	}
 	return nil
+}
+
+// SiteCanShipOrderOr: như SiteCanShipOrder, nhưng đơn nơi khác trả lỗi miss do
+// luồng gọi đưa vào (đúng chữ "không thấy" của chính luồng đó), để câu trả lời
+// với đơn nơi khác y hệt mã không có. 403 đơn tách 2 nơi giữ nguyên.
+func SiteCanShipOrderOr(repo *repositories.Repositories, a Actor, orderID uint, miss *apperr.Error) error {
+	err := SiteCanShipOrder(repo, a, orderID)
+	if e, ok := apperr.As(err); ok && e.Status == http.StatusNotFound {
+		return miss
+	}
+	return err
 }
 
 // SplitOrderError: 403 "Đơn còn phần ở xưởng BG, admin xử lý".

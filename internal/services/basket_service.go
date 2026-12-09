@@ -339,7 +339,11 @@ type BasketLookup struct {
 
 // Lookup resolves whatever the basket screen's scanner read: a basket label, an
 // order code / store order id, or a product tem.
-func (s *BasketService) Lookup(code string) (*BasketLookup, error) {
+//
+// Tài khoản bị giới hạn nơi sản xuất (actor.Site): đơn nơi khác trả đúng lỗi "không
+// thấy" như mã không có (không lộ đơn tồn tại), đơn còn phần ở xưởng khác → 403 —
+// kiểm ngay khi biết đơn, TRƯỚC khi dựng kết quả.
+func (s *BasketService) Lookup(actor Actor, code string) (*BasketLookup, error) {
 	code = strings.TrimSpace(code)
 	if code == "" {
 		return nil, apperr.BadRequest("Hãy quét mã giỏ, mã đơn hoặc mã tem sản phẩm")
@@ -349,8 +353,12 @@ func (s *BasketService) Lookup(code string) (*BasketLookup, error) {
 		if err != nil {
 			return nil, apperr.Internal("Không tra được giỏ").Wrap(err)
 		}
+		empty := apperr.NotFound(fmt.Sprintf("Giỏ số %d đang trống — không có đơn nào trong giỏ này", n))
 		if b == nil {
-			return nil, apperr.NotFound(fmt.Sprintf("Giỏ số %d đang trống — không có đơn nào trong giỏ này", n))
+			return nil, empty
+		}
+		if err := SiteCanShipOrderOr(s.repo, actor, b.OrderID, empty); err != nil {
+			return nil, err
 		}
 		v, err := s.view(b)
 		if err != nil {
@@ -360,13 +368,16 @@ func (s *BasketService) Lookup(code string) (*BasketLookup, error) {
 	}
 
 	var orderID uint
+	// Cùng chữ với lỗi "không thấy" của từng loại mã (resolveOrderID cho mã đơn).
+	missing := apperr.NotFound("Không tìm thấy đơn nào khớp mã vừa quét")
 	if strings.ContainsAny(code, "_/") {
+		missing = apperr.NotFound("Không tìm thấy sản phẩm nào khớp mã vừa quét")
 		id, found, err := s.repo.OrderItem.OrderIDByCode(code)
 		if err != nil {
 			return nil, apperr.Internal("Không tra cứu được dữ liệu").Wrap(err)
 		}
 		if !found {
-			return nil, apperr.NotFound("Không tìm thấy sản phẩm nào khớp mã vừa quét")
+			return nil, missing
 		}
 		orderID = id
 	} else {
@@ -375,6 +386,9 @@ func (s *BasketService) Lookup(code string) (*BasketLookup, error) {
 			return nil, err
 		}
 		orderID = id
+	}
+	if err := SiteCanShipOrderOr(s.repo, actor, orderID, missing); err != nil {
+		return nil, err
 	}
 
 	fo, err := s.ForOrder(orderID)
