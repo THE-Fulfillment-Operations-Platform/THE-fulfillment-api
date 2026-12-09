@@ -250,7 +250,11 @@ func (h *Handlers) GetImportJob(c *gin.Context) {
 // layout, ready to edit and import back. Technician only.
 // GET /api/orders/export/import-template.xlsx
 func (h *Handlers) ExportItemsAsImportTemplate(c *gin.Context) {
-	data, filename, err := h.svc.Order.ExportItemsAsImportXLSX(actor(c), itemFilterFrom(c))
+	f, ok := itemFilterOrFail(c)
+	if !ok {
+		return
+	}
+	data, filename, err := h.svc.Order.ExportItemsAsImportXLSX(actor(c), f)
 	if err != nil {
 		response.Fail(c, err)
 		return

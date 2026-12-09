@@ -18,7 +18,10 @@ import (
 // ListOrders lists orders with filters (store, sku, status, date). GET /api/orders
 func (h *Handlers) ListOrders(c *gin.Context) {
 	p := pageFrom(c)
-	f := orderFilterFrom(c)
+	f, ok := orderFilterOrFail(c)
+	if !ok {
+		return
+	}
 	f.Page = p
 	rows, total, err := h.svc.Order.ListOrders(f)
 	if err != nil {
@@ -34,7 +37,11 @@ func (h *Handlers) ListOrders(c *gin.Context) {
 func orderFilterFrom(c *gin.Context) repositories.OrderFilter {
 	return repositories.OrderFilter{
 		// Tài khoản bị giới hạn nơi sản xuất: chỉ đơn có phần ở batch nơi mình (ép).
-		Site:         siteOf(c),
+		Site: siteOf(c),
+		// ?production_site=BG|HN|SPLIT — ô lọc Nơi SX (nơi suy từ batch), AND với Site.
+		ProductionSite: orderSiteQuery(c),
+		// ?with_site=1 — kèm production_site(s) của từng đơn (một câu lệnh gộp nữa).
+		WithSite:     c.Query("with_site") == "1" || c.Query("with_site") == "true",
 		SellerID:     uintQueryPtr(c, "seller_id"),
 		StoreID:      uintQueryPtr(c, "store_id"),
 		SKUCode:      c.Query("sku"),
@@ -57,6 +64,44 @@ func orderFilterFrom(c *gin.Context) repositories.OrderFilter {
 		HandedOverFrom: timeQueryPtr(c, "handed_over_from"),
 		HandedOverTo:   timeQueryPtr(c, "handed_over_to"),
 	}
+}
+
+// orderSiteQuery đọc ?production_site= của danh sách đơn / sản phẩm: BG, HN hoặc
+// SPLIT (không phân biệt hoa thường). Rỗng = không lọc. Giá trị lạ giữ nguyên để
+// checkOrderSiteFilter trả 400 (orderFilterOrFail / itemFilterOrFail), không âm thầm
+// bỏ lọc.
+func orderSiteQuery(c *gin.Context) string {
+	return models.NormalizeSite(c.Query("production_site"))
+}
+
+// checkOrderSiteFilter: nil khi ô lọc Nơi SX rỗng hoặc hợp lệ; còn lại 400
+// INVALID_PRODUCTION_SITE (như /api/batches).
+func checkOrderSiteFilter(site string) error {
+	if site == "" || models.IsOrderSiteFilter(site) {
+		return nil
+	}
+	return services.InvalidSiteError(site, models.OrderSiteFilterCodes())
+}
+
+// orderFilterOrFail / itemFilterOrFail: orderFilterFrom / itemFilterFrom kèm kiểm
+// các tham số phải báo lỗi thay vì bỏ qua (?production_site= lạ). false = đã trả
+// lỗi, handler dừng. Mọi handler nhận bộ lọc từ URL dùng hai hàm này.
+func orderFilterOrFail(c *gin.Context) (repositories.OrderFilter, bool) {
+	f := orderFilterFrom(c)
+	if err := checkOrderSiteFilter(f.ProductionSite); err != nil {
+		response.Fail(c, err)
+		return f, false
+	}
+	return f, true
+}
+
+func itemFilterOrFail(c *gin.Context) (repositories.ItemFilter, bool) {
+	f := itemFilterFrom(c)
+	if err := checkOrderSiteFilter(f.ProductionSite); err != nil {
+		response.Fail(c, err)
+		return f, false
+	}
+	return f, true
 }
 
 // GetOrder returns full order detail. GET /api/orders/:id
@@ -225,6 +270,10 @@ func itemFilterFrom(c *gin.Context) repositories.ItemFilter {
 		Page: pageFrom(c),
 		// Tài khoản bị giới hạn nơi sản xuất: chỉ sản phẩm có phần ở batch nơi mình (ép).
 		Site: siteOf(c),
+		// ?production_site=BG|HN|SPLIT — ô lọc Nơi SX theo nơi của đơn cha, AND với Site.
+		ProductionSite: orderSiteQuery(c),
+		// ?with_site=1 — kèm production_site(s) của đơn cha (chỉ màn Đơn hàng bật).
+		WithSite: c.Query("with_site") == "1" || c.Query("with_site") == "true",
 		// ?seller_id= nhận nhiều id (?seller_id=3,7 hoặc lặp khoá): sản phẩm của
 		// đơn thuộc BẤT KỲ seller nào trong đó. Một id = y như trước.
 		SellerIDs:    uintListQuery(c, "seller_id"),
@@ -283,7 +332,10 @@ func itemFilterFrom(c *gin.Context) repositories.ItemFilter {
 
 // ListItems lists order items with filters. GET /api/items
 func (h *Handlers) ListItems(c *gin.Context) {
-	f := itemFilterFrom(c)
+	f, ok := itemFilterOrFail(c)
+	if !ok {
+		return
+	}
 	// warranty_eligible = "this caller can press Bảo hành on this order now" (role,
 	// eligibility and the chain's unfinished-warranty guard, all from WarrantyPolicy),
 	// so the role list and rules stay in the policy and are not copied into the web.
@@ -298,7 +350,11 @@ func (h *Handlers) ListItems(c *gin.Context) {
 // ExportItemsXLSX streams every item matching the orders screen's filters (same
 // query params as GET /api/items, no paging) as .xlsx. GET /api/items/export.xlsx
 func (h *Handlers) ExportItemsXLSX(c *gin.Context) {
-	data, filename, err := h.svc.Order.ItemsExportXLSX(itemFilterFrom(c))
+	f, ok := itemFilterOrFail(c)
+	if !ok {
+		return
+	}
+	data, filename, err := h.svc.Order.ItemsExportXLSX(f)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -348,7 +404,10 @@ func (h *Handlers) ActionCounts(c *gin.Context) {
 
 // DesignQueue lists items needing design. GET /api/design-queue
 func (h *Handlers) DesignQueue(c *gin.Context) {
-	f := itemFilterFrom(c)
+	f, ok := itemFilterOrFail(c)
+	if !ok {
+		return
+	}
 	rows, total, err := h.svc.Order.DesignQueue(f)
 	if err != nil {
 		response.Fail(c, err)
@@ -362,7 +421,10 @@ func (h *Handlers) DesignQueue(c *gin.Context) {
 // the "Tải ZIP" dialog's pick-list, so the filtering runs over the whole queue on
 // the server rather than a single loaded page. GET /api/design-queue/downloadable
 func (h *Handlers) DesignDownloadableItems(c *gin.Context) {
-	f := itemFilterFrom(c)
+	f, ok := itemFilterOrFail(c)
+	if !ok {
+		return
+	}
 	rows, err := h.svc.Order.DesignDownloadableItems(f)
 	if err != nil {
 		response.Fail(c, err)
@@ -453,7 +515,11 @@ func (h *Handlers) BulkSetDesignReady(c *gin.Context) {
 // counts, so the NVL filter only offers materials that actually have work.
 // GET /api/design-queue/materials
 func (h *Handlers) DesignQueueMaterials(c *gin.Context) {
-	rows, err := h.svc.Order.DesignQueueMaterials(itemFilterFrom(c))
+	f, ok := itemFilterOrFail(c)
+	if !ok {
+		return
+	}
+	rows, err := h.svc.Order.DesignQueueMaterials(f)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -465,7 +531,11 @@ func (h *Handlers) DesignQueueMaterials(c *gin.Context) {
 // counts, so the SKU filter only offers SKUs that actually have work.
 // GET /api/design-queue/skus
 func (h *Handlers) DesignQueueSKUs(c *gin.Context) {
-	rows, err := h.svc.Order.DesignQueueSKUs(itemFilterFrom(c))
+	f, ok := itemFilterOrFail(c)
+	if !ok {
+		return
+	}
+	rows, err := h.svc.Order.DesignQueueSKUs(f)
 	if err != nil {
 		response.Fail(c, err)
 		return

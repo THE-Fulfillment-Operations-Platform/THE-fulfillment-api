@@ -49,7 +49,37 @@ func (s *OrderService) ListOrders(f repositories.OrderFilter) ([]models.Order, i
 	if err := annotateWarrantyCounts(s.repo, ptrs); err != nil {
 		return rows, total, err
 	}
+	if f.WithSite {
+		if err := annotateOrderSites(s.repo, ptrs); err != nil {
+			return rows, total, err
+		}
+	}
 	return rows, total, nil
+}
+
+// annotateOrderSites điền Order.ProductionSite (BG / HN / SPLIT) và
+// Order.ProductionSites cho các đơn của một trang bằng MỘT câu lệnh gộp
+// (SiteRepository.OrderLiveSites) — cùng định nghĩa với ô lọc ?production_site=.
+func annotateOrderSites(repo *repositories.Repositories, orders []*models.Order) error {
+	ids := make([]uint, 0, len(orders))
+	seen := make(map[uint]bool, len(orders))
+	for _, o := range orders {
+		if o != nil && !seen[o.ID] {
+			seen[o.ID] = true
+			ids = append(ids, o.ID)
+		}
+	}
+	sites, err := repo.Site.OrderLiveSites(ids)
+	if err != nil {
+		return apperr.Internal("Không đọc được nơi sản xuất của đơn").Wrap(err)
+	}
+	for _, o := range orders {
+		if o != nil {
+			o.ProductionSites = sites[o.ID]
+			o.ProductionSite = models.OrderSite(o.ProductionSites)
+		}
+	}
+	return nil
 }
 
 func (s *OrderService) GetOrder(id uint) (*models.Order, error) {
@@ -97,6 +127,10 @@ func (s *OrderService) GetOperationalOrder(id uint) (*models.Order, error) {
 		return nil, err
 	}
 	o.Items = activeOrderItems(o.Items)
+	// Nơi của đơn cho nhãn ở chi tiết (cùng câu lệnh với danh sách, khỏi lệch).
+	if err := annotateOrderSites(s.repo, []*models.Order{o}); err != nil {
+		return nil, err
+	}
 	return o, nil
 }
 
@@ -129,6 +163,11 @@ func (s *OrderService) ListItems(f repositories.ItemFilter) ([]models.OrderItem,
 	}
 	if err := annotateWarrantyCounts(s.repo, orders); err != nil {
 		return rows, total, err
+	}
+	if f.WithSite {
+		if err := annotateOrderSites(s.repo, orders); err != nil {
+			return rows, total, err
+		}
 	}
 	if f.WithFilesReady {
 		if err := annotateProductionFilesReady(s.repo, rows); err != nil {

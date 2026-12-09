@@ -49,7 +49,7 @@ func (h *Handlers) ListBatches(c *gin.Context) {
 func (h *Handlers) BatchStageCounts(c *gin.Context) {
 	f := batchFilterFrom(c)
 	if f.ProductionSite != "" && !models.IsKnownSite(f.ProductionSite) {
-		response.Fail(c, badRequest("production_site không hợp lệ: "+f.ProductionSite))
+		response.Fail(c, services.InvalidSiteError(f.ProductionSite, models.SiteCodes()))
 		return
 	}
 	out, err := h.svc.Batch.StageCounts(f)
@@ -83,7 +83,7 @@ func checkBatchStages(f repositories.BatchFilter) error {
 		return badRequest("sort không hợp lệ: " + f.Sort + " (newest | oldest)")
 	}
 	if f.ProductionSite != "" && !models.IsKnownSite(f.ProductionSite) {
-		return badRequest("production_site không hợp lệ: " + f.ProductionSite)
+		return services.InvalidSiteError(f.ProductionSite, models.SiteCodes())
 	}
 	return nil
 }

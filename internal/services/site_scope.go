@@ -82,6 +82,24 @@ func SplitOrderError(otherSites []string) *apperr.Error {
 		", admin xử lý (gom về một nơi rồi mới xuất kho / gửi hãng)")
 }
 
+// InvalidSiteCode: ô lọc ?production_site= nhận giá trị lạ (vd "HP", "SPLIT,HN").
+// 400 thay vì âm thầm bỏ lọc — danh sách và file xuất ra đủ mọi đơn trong khi người
+// dùng tưởng đã lọc. Một mã cho mọi nơi nhận tham số này: /api/items, /api/orders
+// (và các file xuất, màn thiết kế dùng chung bộ lọc), /api/batches. details:
+// production_site (giá trị đã gửi) + allowed (giá trị hợp lệ), web không cắt câu.
+const InvalidSiteCode = "INVALID_PRODUCTION_SITE"
+
+// InvalidSiteError: 400 "Nơi SX không hợp lệ: HP (hợp lệ: BG, HN, SPLIT)". Giá trị
+// lạ quá dài thì cắt bớt khi nhắc lại.
+func InvalidSiteError(value string, allowed []string) *apperr.Error {
+	if r := []rune(value); len(r) > 32 {
+		value = string(r[:32]) + "…"
+	}
+	return apperr.New(http.StatusBadRequest, InvalidSiteCode,
+		"Nơi SX không hợp lệ: "+value+" (hợp lệ: "+strings.Join(allowed, ", ")+")").
+		WithDetails(map[string]any{"production_site": value, "allowed": allowed})
+}
+
 // SiteCanSeeItem: nil khi a thấy được dòng đơn (sản phẩm); 404 khi không.
 func SiteCanSeeItem(repo *repositories.Repositories, a Actor, itemID uint) error {
 	if a.Site == "" {

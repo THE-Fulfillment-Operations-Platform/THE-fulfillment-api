@@ -103,7 +103,12 @@ type OrderFilter struct {
 	Page
 	// Site: nơi sản xuất của tài khoản bị giới hạn (handler ép từ quyền truy cập,
 	// không lấy từ URL) — chỉ còn đơn có phần trong batch của nơi đó. Rỗng = mọi nơi.
-	Site               string
+	Site string
+	// ProductionSite: ô lọc Nơi SX của đơn (?production_site=BG|HN|SPLIT, nơi suy
+	// từ batch — OrderSiteFilterSQL). AND với Site, không nới được Site. Rỗng = mọi nơi.
+	ProductionSite string
+	// WithSite: điền Order.ProductionSite(s) cho trang (một câu lệnh gộp nữa).
+	WithSite           bool
 	SellerID           *uint
 	StoreID            *uint
 	SKUCode            string
@@ -574,6 +579,9 @@ func (r *OrderRepository) baseQuery(f OrderFilter) *gorm.DB {
 	if f.Site != "" {
 		q = q.Where(orderOnSiteSQL("orders.id"), f.Site)
 	}
+	if cond, args, ok := OrderSiteFilterSQL("orders.id", f.ProductionSite); ok {
+		q = q.Where(cond, args...)
+	}
 	if f.SellerID != nil {
 		q = q.Where("orders.seller_id = ?", *f.SellerID)
 	}
@@ -779,7 +787,13 @@ type ItemFilter struct {
 	Page
 	// Site: nơi sản xuất của tài khoản bị giới hạn (handler ép từ quyền truy cập,
 	// không lấy từ URL) — chỉ còn sản phẩm có phần trong batch của nơi đó. Rỗng = mọi nơi.
-	Site     string
+	Site string
+	// ProductionSite: ô lọc Nơi SX theo nơi của ĐƠN cha (?production_site=BG|HN|SPLIT,
+	// OrderSiteFilterSQL): lọc "Tách 2 nơi" ra đủ mọi sản phẩm của đơn tách. AND với
+	// Site, không nới được Site. Rỗng = mọi nơi.
+	ProductionSite string
+	// WithSite: điền Order.ProductionSite(s) cho đơn của các dòng (một câu lệnh gộp).
+	WithSite bool
 	SellerID *uint
 	// SellerIDs is the multi-select seller box: items of orders of ANY of these
 	// sellers. Set together with SellerID, both apply (AND), so a fixed SellerID can
@@ -1218,6 +1232,9 @@ func (r *OrderItemRepository) baseQuery(f ItemFilter) *gorm.DB {
 		Joins("JOIN orders ON orders.id = order_items.order_id AND orders.deleted_at IS NULL")
 	if f.Site != "" {
 		q = q.Where(itemOnSiteSQL("order_items.id"), f.Site)
+	}
+	if cond, args, ok := OrderSiteFilterSQL("orders.id", f.ProductionSite); ok {
+		q = q.Where(cond, args...)
 	}
 	// This is the operational item list used by Orders/Items, design, batch, QC and
 	// packing. Cancelled lines are historical records, never work — so they are out
