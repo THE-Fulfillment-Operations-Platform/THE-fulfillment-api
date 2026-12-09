@@ -71,9 +71,14 @@ func SiteCanShipOrderOr(repo *repositories.Repositories, a Actor, orderID uint, 
 	return err
 }
 
+// SplitSiteCode: mã lỗi riêng cho đơn / sản phẩm còn phần ở xưởng khác. Không
+// dùng FORBIDDEN vì web thay mọi câu của mã FORBIDDEN bằng câu chung "Bạn không
+// có quyền thực hiện thao tác này." — xưởng mất luôn lý do và cách xử lý.
+const SplitSiteCode = "SPLIT_SITE_ORDER"
+
 // SplitOrderError: 403 "Đơn còn phần ở xưởng BG, admin xử lý".
 func SplitOrderError(otherSites []string) *apperr.Error {
-	return apperr.Forbidden("Đơn còn phần ở xưởng " + strings.Join(otherSites, ", ") +
+	return apperr.New(http.StatusForbidden, SplitSiteCode, "Đơn còn phần ở xưởng "+strings.Join(otherSites, ", ")+
 		", admin xử lý (gom về một nơi rồi mới xuất kho / gửi hãng)")
 }
 
@@ -304,7 +309,7 @@ func SiteCanQCItem(repo *repositories.Repositories, a Actor, itemID uint, decide
 		return siteLookupFailed(err)
 	}
 	if len(others) > 0 {
-		return apperr.Forbidden("Sản phẩm còn phần ở xưởng " + strings.Join(others, ", ") + ", admin xử lý")
+		return apperr.New(http.StatusForbidden, SplitSiteCode, "Sản phẩm còn phần ở xưởng "+strings.Join(others, ", ")+", admin xử lý")
 	}
 	return nil
 }

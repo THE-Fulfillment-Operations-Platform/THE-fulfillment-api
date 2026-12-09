@@ -541,6 +541,9 @@ func TestSiteScope_ScansAndShipping(t *testing.T) {
 		if c.msg != "" && (r.Error == nil || !strings.Contains(r.Error.Message, c.msg)) {
 			t.Errorf("%s %s as hnops: lý do %q thiếu %q", c.method, c.path, body, c.msg)
 		}
+		if c.want == http.StatusForbidden && (r.Error == nil || r.Error.Code != services.SplitSiteCode) {
+			t.Errorf("%s %s as hnops: mã lỗi %q, muốn %s", c.method, c.path, body, services.SplitSiteCode)
+		}
 		// Admin không bị chặn vì nơi.
 		code, r, body = h.do(c.method, c.path, "admin", c.body)
 		if r.Error != nil && strings.Contains(r.Error.Message, "xưởng") {
@@ -554,8 +557,8 @@ func TestSiteScope_ScansAndShipping(t *testing.T) {
 		{"PUT", fmt.Sprintf("/api/orders/%d/shipping-channel", f.orderSplit.ID), `{"shipping_channel_id":null}`, 403, "xưởng BG"},
 	} {
 		code, r, body := h.do(c.method, c.path, "hnops", c.body)
-		if code != c.want || r.Error == nil || !strings.Contains(r.Error.Message, c.msg) {
-			t.Errorf("%s %s (đơn tách) as hnops: %d %s, muốn %d %q", c.method, c.path, code, body, c.want, c.msg)
+		if code != c.want || r.Error == nil || !strings.Contains(r.Error.Message, c.msg) || r.Error.Code != services.SplitSiteCode {
+			t.Errorf("%s %s (đơn tách) as hnops: %d %s, muốn %d %s %q", c.method, c.path, code, body, c.want, services.SplitSiteCode, c.msg)
 		}
 	}
 	// Thứ của HN: quét được (có thể lỗi nghiệp vụ khác nhưng không phải 404 / 403 vì nơi).
@@ -613,8 +616,37 @@ func TestSiteScope_ScansAndShipping(t *testing.T) {
 	// QC Đạt / Hỏng một sản phẩm còn phần ở BG: 403.
 	h.db.Create(&models.BatchItem{BatchID: f.batchBG.ID, OrderItemID: f.itemHN.ID, MaterialID: f.mat.ID, Attempt: 2, Status: models.StatusPending})
 	code, r, body := h.do("POST", "/api/qc/pass", "hnops", j(`{"code":%q}`, f.itemHN.InternalCode))
-	if code != http.StatusForbidden || r.Error == nil || !strings.Contains(r.Error.Message, "xưởng BG") {
+	if code != http.StatusForbidden || r.Error == nil || !strings.Contains(r.Error.Message, "xưởng BG") || r.Error.Code != services.SplitSiteCode {
 		t.Errorf("QC pass sản phẩm còn phần BG as HN: %d %s", code, body)
+	}
+}
+
+// Đơn tách 2 nơi: máy chủ trả mã riêng SPLIT_SITE_ORDER kèm nguyên câu tiếng Việt.
+// Mã FORBIDDEN thì web thay bằng câu chung "Bạn không có quyền…" (utils/api-error.ts)
+// và xưởng HN không biết vì sao không xuất được — lỗi 09/12 trên màn Chờ gửi hàng.
+func TestSiteScope_SplitOrderMessage(t *testing.T) {
+	h := newSiteHarness(t)
+	f := h.seed()
+	const want = "Đơn còn phần ở xưởng BG, admin xử lý (gom về một nơi rồi mới xuất kho / gửi hãng)"
+	split := f.orderSplit
+	for _, c := range []struct{ flow, method, path, body string }{
+		{"xuất kho", "POST", "/api/orders/ship-scan", fmt.Sprintf(`{"code":%q}`, split.InternalCode)},
+		{"giỏ chờ (tra mã)", "POST", "/api/baskets/lookup", fmt.Sprintf(`{"code":%q}`, split.InternalCode)},
+		{"giỏ chờ (bỏ vào giỏ)", "POST", "/api/baskets", fmt.Sprintf(`{"order_id":%d}`, split.ID)},
+		{"gửi hãng", "POST", "/api/orders/ship-to-carrier", fmt.Sprintf(`{"order_ids":[%d]}`, split.ID)},
+		{"kiểm THE", "POST", fmt.Sprintf("/api/orders/%d/the/check", split.ID), ""},
+		{"kiểm THE trước khi gửi", "POST", "/api/orders/the/preflight", fmt.Sprintf(`{"order_ids":[%d]}`, split.ID)},
+	} {
+		code, r, body := h.do(c.method, c.path, "hnops", c.body)
+		if code != http.StatusForbidden || r.Error == nil || r.Error.Code != services.SplitSiteCode || r.Error.Message != want {
+			t.Errorf("%s (%s %s) as hnops: %d %s — muốn 403 %s %q", c.flow, c.method, c.path, code, truncate(body), services.SplitSiteCode, want)
+		}
+	}
+	// QC Đạt một sản phẩm còn phần ở BG: cùng mã, câu riêng của sản phẩm.
+	h.db.Create(&models.BatchItem{BatchID: f.batchBG.ID, OrderItemID: f.itemHN.ID, MaterialID: f.mat.ID, Attempt: 2, Status: models.StatusPending})
+	code, r, body := h.do("POST", "/api/qc/pass", "hnops", fmt.Sprintf(`{"code":%q}`, f.itemHN.InternalCode))
+	if code != http.StatusForbidden || r.Error == nil || r.Error.Code != services.SplitSiteCode || r.Error.Message != "Sản phẩm còn phần ở xưởng BG, admin xử lý" {
+		t.Errorf("QC pass sản phẩm còn phần BG as hnops: %d %s", code, truncate(body))
 	}
 }
 
