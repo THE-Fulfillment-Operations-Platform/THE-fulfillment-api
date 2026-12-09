@@ -485,6 +485,21 @@ paths:
         - { name: handed_over_to, in: query, schema: { type: string }, description: "Cận trên NỬA MỞ (<) — client gửi đầu ngày kế tiếp" }
         - { name: date_from, in: query, schema: { type: string }, description: "Ngày tạo đơn, >= (RFC3339; YYYY-MM-DD = 00:00 giờ VN)" }
         - { name: date_to, in: query, schema: { type: string }, description: "Cận trên NỬA MỞ (<) của ngày tạo — client gửi đầu phút / đầu ngày kế tiếp" }
+        - name: production_site
+          in: query
+          description: >-
+            Nơi sản xuất của ĐƠN, suy từ batch đang giữ các phần còn sống (dòng đơn
+            chưa huỷ, phần chưa huỷ ở QC, batch chưa xoá): BG (gồm đơn chưa vào batch
+            nào), HN, hoặc SPLIT = đơn tách 2 nơi. Không phân biệt hoa thường; giá trị
+            lạ = không lọc. AND với giới hạn nơi của tài khoản, không nới được. Từ 09/12/2026.
+          schema: { type: string, enum: [BG, HN, SPLIT] }
+        - name: with_site
+          in: query
+          description: >-
+            Trả kèm production_site (BG / HN / SPLIT) và production_sites (các nơi
+            đang giữ phần còn sống, xếp tăng; rỗng = chưa vào batch) trên đơn — một
+            câu lệnh gộp nữa cho cả trang. Chi tiết đơn GET /api/orders/{id} luôn có.
+          schema: { type: boolean }
         - { name: page, in: query, schema: { type: integer } }
         - { name: page_size, in: query, schema: { type: integer } }
       responses: { '200': { description: OK } }
@@ -494,7 +509,7 @@ paths:
       responses: { '201': { description: Created } }
   /api/orders/{id}:
     parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
-    get: { tags: [Orders], summary: Chi tiết đơn (items, batch, timeline), responses: { '200': { description: OK } } }
+    get: { tags: [Orders], summary: "Chi tiết đơn (items, batch, timeline); luôn kèm production_site / production_sites như ?with_site=1 của danh sách", responses: { '200': { description: OK } } }
   /api/orders/{id}/timeline:
     parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
     get:
@@ -696,6 +711,22 @@ paths:
           description: >-
             Trả kèm cờ production_files_ready trên từng dòng (cùng điều kiện với
             files=ready). Tắt mặc định vì là một câu lệnh nữa tới DB.
+          schema: { type: boolean }
+        - name: production_site
+          in: query
+          description: >-
+            Nơi sản xuất của ĐƠN, suy từ batch đang giữ các phần còn sống (dòng đơn
+            chưa huỷ, phần chưa huỷ ở QC, batch chưa xoá): BG (gồm đơn chưa vào batch
+            nào), HN, hoặc SPLIT = đơn tách 2 nơi. Không phân biệt hoa thường; giá trị
+            lạ = không lọc. AND với giới hạn nơi của tài khoản, không nới được. Cũng áp
+            cho các file xuất dùng chung bộ lọc. Từ 09/12/2026.
+          schema: { type: string, enum: [BG, HN, SPLIT] }
+        - name: with_site
+          in: query
+          description: >-
+            Trả kèm production_site (BG / HN / SPLIT) và production_sites (các nơi
+            đang giữ phần còn sống, xếp tăng; rỗng = chưa vào batch) trên order của từng dòng — một
+            câu lệnh gộp nữa cho cả trang. Chi tiết đơn GET /api/orders/{id} luôn có.
           schema: { type: boolean }
         - { name: label, in: query, description: "yes = đơn đã có link label ngoài, no = chưa", schema: { type: string, enum: ["yes", "no"] } }
         - { name: channel, in: query, description: "Đơn vị gửi: id của đơn vị, hoặc unknown = chưa rõ (đơn chưa có đơn vị). Cũng áp cho /api/items/export.xlsx, /api/orders/export/import-template.xlsx và /api/qc/results", schema: { type: string } }

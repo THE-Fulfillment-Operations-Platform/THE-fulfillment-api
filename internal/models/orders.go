@@ -226,6 +226,13 @@ type Order struct {
 	// id, not merely multiple items of one order). List endpoints set it so every
 	// screen can highlight possible duplicates the same way the importer does.
 	StoreOrderDup bool `json:"store_order_dup" gorm:"-"`
+
+	// ProductionSite / ProductionSites: nơi sản xuất của đơn suy từ batch đang giữ
+	// các phần còn sống (OrderSite: BG / HN / SPLIT) và chính các nơi đó (xếp
+	// tăng; rỗng = chưa vào batch nào). Không lưu: chi tiết đơn luôn điền, danh
+	// sách chỉ điền khi gọi kèm ?with_site=1 (một câu lệnh gộp cho cả trang).
+	ProductionSite  string   `json:"production_site,omitempty" gorm:"-"`
+	ProductionSites []string `json:"production_sites,omitempty" gorm:"-"`
 }
 
 func (Order) TableName() string { return "orders" }

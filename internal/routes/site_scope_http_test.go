@@ -650,6 +650,196 @@ func TestSiteScope_SplitOrderMessage(t *testing.T) {
 	}
 }
 
+// Nơi sản xuất của ĐƠN (Nghĩa 09/12, #12870): suy từ batch giữ phần còn sống —
+// BG, HN, SPLIT (tách 2 nơi); chưa vào batch = BG; phần huỷ ở QC và dòng đã huỷ
+// không tính. Nhãn ở danh sách sản phẩm / danh sách đơn (?with_site=1) và chi tiết
+// đơn; ô lọc ?production_site= khớp đúng nhãn; tài khoản HN không bị nới.
+func TestSiteScope_OrderSiteLabelAndFilter(t *testing.T) {
+	h := newSiteHarness(t)
+	f := h.seed()
+	must := func(err error, what string) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	newOrder := func(code string) (*models.Order, *models.OrderItem) {
+		o := &models.Order{InternalCode: code, StoreOrderID: "SO-" + code, SellerID: f.seller.ID,
+			ReviewStatus: models.ReviewApproved, SellerStatus: models.SellerStatusProduction,
+			ShippingName: "Jane", ShippingCountry: "US"}
+		must(h.db.Create(o).Error, "order "+code)
+		it := &models.OrderItem{OrderID: o.ID, InternalCode: code + "_1/1", SKUCode: "SKU-S", Quantity: 1, LineNo: 1,
+			DesignStatus: models.DesignReady, MockupURL: "https://m/x.png"}
+		must(h.db.Create(it).Error, "item "+code)
+		return o, it
+	}
+	part := func(b *models.Batch, it *models.OrderItem, attempt int, scrapped bool) {
+		bi := &models.BatchItem{BatchID: b.ID, OrderItemID: it.ID, MaterialID: f.mat.ID, Attempt: attempt, Status: models.StatusPending}
+		if scrapped {
+			now := time.Now()
+			bi.ScrappedAt = &now
+		}
+		must(h.db.Create(bi).Error, "batch item")
+	}
+	// Tấm ở HN bị huỷ ở QC, làm lại ở BG: đơn giờ là BG (HN vẫn THẤY đơn vì đã làm tấm hỏng).
+	orderScrap, itemScrap := newOrder("719001")
+	part(f.batchHN, itemScrap, 1, true)
+	part(f.batchBG, itemScrap, 2, false)
+	// Dòng ở HN đã huỷ, dòng còn lại ở BG: đơn là BG.
+	orderCancel, itemCancelBG := newOrder("719002")
+	part(f.batchBG, itemCancelBG, 1, false)
+	itemCancelHN := &models.OrderItem{OrderID: orderCancel.ID, InternalCode: "719002_2/2", SKUCode: "SKU-S", Quantity: 1, LineNo: 2,
+		DesignStatus: models.DesignReady, MockupURL: "https://m/x.png", CancellationStatus: models.CancellationApproved}
+	must(h.db.Create(itemCancelHN).Error, "item huỷ")
+	part(f.batchHN, itemCancelHN, 1, false)
+
+	wantSite := map[uint]string{
+		f.orderBG.ID: "BG", f.orderHN.ID: "HN", f.orderSplit.ID: "SPLIT", f.orderNoBatch.ID: "BG",
+		orderScrap.ID: "BG", orderCancel.ID: "BG",
+	}
+	wantSites := map[uint]string{ // production_sites nối bằng "+", rỗng = chưa vào batch
+		f.orderBG.ID: "BG", f.orderHN.ID: "HN", f.orderSplit.ID: "BG+HN", f.orderNoBatch.ID: "",
+		orderScrap.ID: "BG", orderCancel.ID: "BG",
+	}
+	type orderSite struct {
+		ID              uint     `json:"id"`
+		ProductionSite  string   `json:"production_site"`
+		ProductionSites []string `json:"production_sites"`
+	}
+	check := func(where string, o orderSite) {
+		t.Helper()
+		want, ok := wantSite[o.ID]
+		if !ok {
+			return
+		}
+		if o.ProductionSite != want || strings.Join(o.ProductionSites, "+") != wantSites[o.ID] {
+			t.Errorf("%s: đơn %d nơi %q %v, muốn %q [%s]", where, o.ID, o.ProductionSite, o.ProductionSites, want, wantSites[o.ID])
+		}
+	}
+	// Danh sách sản phẩm (màn Đơn hàng / Sản phẩm) và danh sách đơn, kèm ?with_site=1.
+	items := func(who, query string) []struct {
+		ID    uint      `json:"id"`
+		Order orderSite `json:"order"`
+	} {
+		t.Helper()
+		code, r, body := h.do("GET", "/api/items?page_size=100"+query, who, "")
+		if code != http.StatusOK {
+			t.Fatalf("GET /api/items%s as %s: %d %s", query, who, code, truncate(body))
+		}
+		var rows []struct {
+			ID    uint      `json:"id"`
+			Order orderSite `json:"order"`
+		}
+		must(json.Unmarshal(r.Data, &rows), "parse items")
+		return rows
+	}
+	orders := func(who, query string) []orderSite {
+		t.Helper()
+		code, r, body := h.do("GET", "/api/orders?page_size=100"+query, who, "")
+		if code != http.StatusOK {
+			t.Fatalf("GET /api/orders%s as %s: %d %s", query, who, code, truncate(body))
+		}
+		var rows []orderSite
+		must(json.Unmarshal(r.Data, &rows), "parse orders")
+		return rows
+	}
+	seen := map[uint]bool{}
+	for _, it := range items("admin", "&with_site=1") {
+		check("items", it.Order)
+		seen[it.Order.ID] = true
+	}
+	for _, o := range orders("admin", "&with_site=1") {
+		check("orders", o)
+	}
+	for id := range wantSite {
+		if !seen[id] {
+			t.Errorf("items as admin thiếu đơn %d", id)
+		}
+	}
+	// Không xin ?with_site thì không tốn câu lệnh, không có trường (màn khác giữ nguyên).
+	for _, o := range orders("admin", "") {
+		if o.ProductionSite != "" {
+			t.Errorf("orders không with_site vẫn có production_site: đơn %d %q", o.ID, o.ProductionSite)
+		}
+	}
+	// Chi tiết đơn luôn có nơi.
+	for id := range wantSite {
+		code, r, body := h.do("GET", fmt.Sprintf("/api/orders/%d", id), "admin", "")
+		if code != http.StatusOK {
+			t.Fatalf("GET /api/orders/%d: %d %s", id, code, truncate(body))
+		}
+		var o orderSite
+		must(json.Unmarshal(r.Data, &o), "parse order")
+		check("chi tiết", o)
+	}
+
+	// Ô lọc khớp đúng nhãn — trên cả hai danh sách; "SPLIT" ra đủ MỌI sản phẩm của đơn tách.
+	filterOrders := func(who, site string) []uint {
+		var ids []uint
+		for _, o := range orders(who, "&production_site="+site) {
+			if _, ok := wantSite[o.ID]; ok {
+				ids = append(ids, o.ID)
+			}
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		return ids
+	}
+	filterItems := func(who, site string) []uint {
+		var ids []uint
+		for _, it := range items(who, "&production_site="+site) {
+			ids = append(ids, it.ID)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		return ids
+	}
+	for _, c := range []struct {
+		site       string
+		wantOrders []uint
+		wantItems  []uint
+	}{
+		{"BG", []uint{f.orderBG.ID, f.orderNoBatch.ID, orderScrap.ID, orderCancel.ID},
+			[]uint{f.itemBG.ID, f.itemNoBatch.ID, itemScrap.ID, itemCancelBG.ID}},
+		{"hn", []uint{f.orderHN.ID}, []uint{f.itemHN.ID}},
+		{"SPLIT", []uint{f.orderSplit.ID}, []uint{f.itemSplitBG.ID, f.itemSplitHN.ID}},
+	} {
+		if got := filterOrders("admin", c.site); !sameIDs(got, append([]uint(nil), c.wantOrders...)) {
+			t.Errorf("orders ?production_site=%s: %v, muốn %v", c.site, got, c.wantOrders)
+		}
+		if got := filterItems("admin", c.site); !sameIDs(got, append([]uint(nil), c.wantItems...)) {
+			t.Errorf("items ?production_site=%s: %v, muốn %v", c.site, got, c.wantItems)
+		}
+	}
+	// Giá trị lạ = không lọc (như các ô lọc khác).
+	if got, all := filterOrders("admin", "XX"), filterOrders("admin", ""); !sameIDs(got, all) {
+		t.Errorf("orders ?production_site=XX lọc mất đơn: %v, muốn %v", got, all)
+	}
+
+	// Tài khoản HN: ô lọc chỉ thu hẹp trong phần HN thấy (luật THẤY giữ nguyên: mọi
+	// phần từng ở HN, kể cả tấm huỷ ở QC, dòng đã huỷ), không mở ra đơn BG thuần.
+	hnVisible := map[uint]bool{f.orderHN.ID: true, f.orderSplit.ID: true, orderScrap.ID: true, orderCancel.ID: true}
+	for _, site := range []string{"", "BG", "HN", "SPLIT"} {
+		for _, id := range filterOrders("hnops", site) {
+			if !hnVisible[id] {
+				t.Errorf("hnops ?production_site=%q thấy đơn %d ngoài phần HN", site, id)
+			}
+		}
+		for _, it := range items("hnops", "&with_site=1&production_site="+site) {
+			if !hnVisible[it.Order.ID] {
+				t.Errorf("hnops items ?production_site=%q thấy đơn %d ngoài phần HN", site, it.Order.ID)
+			}
+		}
+	}
+	if got := filterOrders("hnops", "SPLIT"); !sameIDs(got, []uint{f.orderSplit.ID}) {
+		t.Errorf("hnops ?production_site=SPLIT: %v, muốn [%d]", got, f.orderSplit.ID)
+	}
+	if got := filterOrders("hnops", "BG"); !sameIDs(got, []uint{orderScrap.ID, orderCancel.ID}) {
+		t.Errorf("hnops ?production_site=BG: %v, muốn [%d %d] (đơn từng có phần ở HN, giờ phần sống ở BG)", got, orderScrap.ID, orderCancel.ID)
+	}
+	if got := filterOrders("hnops", ""); !sameIDs(got, []uint{f.orderHN.ID, f.orderSplit.ID, orderScrap.ID, orderCancel.ID}) {
+		t.Errorf("hnops không lọc: %v — luật thấy của HN không được đổi", got)
+	}
+}
+
 func TestSiteScope_ForcedOffFeatures(t *testing.T) {
 	h := newSiteHarness(t)
 	f := h.seed()

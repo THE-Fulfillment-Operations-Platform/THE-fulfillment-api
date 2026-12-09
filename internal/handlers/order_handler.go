@@ -34,7 +34,11 @@ func (h *Handlers) ListOrders(c *gin.Context) {
 func orderFilterFrom(c *gin.Context) repositories.OrderFilter {
 	return repositories.OrderFilter{
 		// Tài khoản bị giới hạn nơi sản xuất: chỉ đơn có phần ở batch nơi mình (ép).
-		Site:         siteOf(c),
+		Site: siteOf(c),
+		// ?production_site=BG|HN|SPLIT — ô lọc Nơi SX (nơi suy từ batch), AND với Site.
+		ProductionSite: orderSiteQuery(c),
+		// ?with_site=1 — kèm production_site(s) của từng đơn (một câu lệnh gộp nữa).
+		WithSite:     c.Query("with_site") == "1" || c.Query("with_site") == "true",
 		SellerID:     uintQueryPtr(c, "seller_id"),
 		StoreID:      uintQueryPtr(c, "store_id"),
 		SKUCode:      c.Query("sku"),
@@ -57,6 +61,16 @@ func orderFilterFrom(c *gin.Context) repositories.OrderFilter {
 		HandedOverFrom: timeQueryPtr(c, "handed_over_from"),
 		HandedOverTo:   timeQueryPtr(c, "handed_over_to"),
 	}
+}
+
+// orderSiteQuery đọc ?production_site= của danh sách đơn / sản phẩm: BG, HN hoặc
+// SPLIT (không phân biệt hoa thường); giá trị lạ = không lọc, như các ô lọc khác.
+func orderSiteQuery(c *gin.Context) string {
+	v := models.NormalizeSite(c.Query("production_site"))
+	if !models.IsOrderSiteFilter(v) {
+		return ""
+	}
+	return v
 }
 
 // GetOrder returns full order detail. GET /api/orders/:id
@@ -225,6 +239,10 @@ func itemFilterFrom(c *gin.Context) repositories.ItemFilter {
 		Page: pageFrom(c),
 		// Tài khoản bị giới hạn nơi sản xuất: chỉ sản phẩm có phần ở batch nơi mình (ép).
 		Site: siteOf(c),
+		// ?production_site=BG|HN|SPLIT — ô lọc Nơi SX theo nơi của đơn cha, AND với Site.
+		ProductionSite: orderSiteQuery(c),
+		// ?with_site=1 — kèm production_site(s) của đơn cha (chỉ màn Đơn hàng bật).
+		WithSite: c.Query("with_site") == "1" || c.Query("with_site") == "true",
 		// ?seller_id= nhận nhiều id (?seller_id=3,7 hoặc lặp khoá): sản phẩm của
 		// đơn thuộc BẤT KỲ seller nào trong đó. Một id = y như trước.
 		SellerIDs:    uintListQuery(c, "seller_id"),

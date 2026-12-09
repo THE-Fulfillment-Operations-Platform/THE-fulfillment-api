@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"sort"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -175,4 +176,125 @@ func (r *SiteRepository) ItemOtherSites(itemID uint, site string) ([]string, err
 		AND b.production_site <> ?`, itemID, site).Scan(&sites).Error
 	sort.Strings(sites)
 	return sites, err
+}
+
+// ---------- Nơi sản xuất của ĐƠN (Nghĩa 09/12, #12870) ----------
+
+// liveCancelled: dòng đơn đã huỷ — không còn là việc, không giữ đơn ở nơi nào.
+// "Phần CÒN SỐNG" của đơn = dòng đơn chưa xoá / chưa huỷ, phần chưa xoá / chưa
+// huỷ ở QC, batch chưa xoá — cùng định nghĩa với OrderOtherSites (chặn xuất kho
+// đơn tách 2 nơi), dùng cho cả nhãn (OrderLiveSites) lẫn ô lọc (OrderSiteFilterSQL).
+var liveCancelled = []models.CancellationStatus{models.CancellationSeller, models.CancellationApproved}
+
+// OrderSiteFilterSQL: điều kiện WHERE cho ô lọc Nơi SX (?production_site=) của danh
+// sách đơn / sản phẩm, trên đơn id = orderIDExpr, khớp đúng models.OrderSite:
+//   - BG: không còn phần sống ở nơi nào khác BG (gồm đơn chưa vào batch);
+//   - một nơi X khác BG: có phần sống ở X và không phải đơn tách;
+//   - SPLIT (đơn tách): có phần sống a ở nơi khác BG và phần sống b ở nơi khác a.
+//
+// Mọi tập đơn ở đây đều xoay quanh phần ở nơi KHÁC BG nên nhỏ (BG là nơi mặc
+// định). Câu con không tương quan với dòng danh sách, và phép "thuộc tập" bọc
+// trong `(… IN …) IS TRUE` / `NOT IN` để Postgres KHÔNG kéo nó thành phép nối mà
+// tính tập một lần rồi tra bảng băm (hashed SubPlan). Đo 09/12 trên 144.000 sản
+// phẩm giả, có lọc ngày, ép kế hoạch chung (pgx chạy prepared statement: từ lần
+// thứ 6 Postgres dùng kế hoạch chung không biết khoảng ngày): bản kéo thành phép
+// nối mất 0,5 s đến 70 s mỗi câu, bản này 140–180 ms (riêng câu đếm có lọc; cả
+// yêu cầu /api/items trang 1 ~310–345 ms so với ~280 ms không lọc). Bản EXISTS
+// tương quan theo đơn nhanh ở 5 lần đầu rồi chậm lên ~1 s; COUNT(DISTINCT) theo
+// đơn chậm sẵn.
+//
+// Mã nơi và trạng thái huỷ viết thẳng vào câu lệnh (hằng trong code, mã nơi đã qua
+// danh sách cố định, không có chữ người dùng gõ). ok=false khi site không phải
+// giá trị lọc hợp lệ (caller bỏ qua).
+func OrderSiteFilterSQL(orderIDExpr, site string) (sql string, args []any, ok bool) {
+	liveParts := func(p string) string {
+		return `FROM order_items ` + p + `_oi
+		JOIN batch_items ` + p + `_bi ON ` + p + `_bi.order_item_id = ` + p + `_oi.id AND ` + p + `_bi.deleted_at IS NULL AND ` + p + `_bi.scrapped_at IS NULL
+		JOIN batches ` + p + `_b ON ` + p + `_b.id = ` + p + `_bi.batch_id AND ` + p + `_b.deleted_at IS NULL
+		WHERE ` + p + `_oi.deleted_at IS NULL AND ` + p + `_oi.cancellation_status NOT IN (` + sqlCodeList(liveCancelled) + `)`
+	}
+	bg := sqlCode(models.DefaultProductionSite)
+	// Đơn có phần sống ở nơi khác BG.
+	notBG := `SELECT a_oi.order_id ` + liveParts("a") + ` AND a_b.production_site <> ` + bg
+	// Đơn tách: phần a ở nơi khác BG, phần b (cùng đơn) ở nơi khác a.
+	split := notBG + ` AND EXISTS (SELECT 1 ` + liveParts("b") + `
+		AND b_oi.order_id = a_oi.order_id AND b_b.production_site <> a_b.production_site)`
+	switch {
+	case site == models.SiteSplit:
+		return `(` + orderIDExpr + ` IN (` + split + `)) IS TRUE`, nil, true
+	case site == models.DefaultProductionSite:
+		return orderIDExpr + ` NOT IN (` + notBG + `)`, nil, true
+	case models.IsKnownSite(site):
+		at := `SELECT a_oi.order_id ` + liveParts("a") + ` AND a_b.production_site = ` + sqlCode(site)
+		return `(` + orderIDExpr + ` IN (` + at + `)) IS TRUE AND ` + orderIDExpr + ` NOT IN (` + split + `)`, nil, true
+	}
+	return "", nil, false
+}
+
+// sqlCode: một mã hằng (nơi sản xuất, trạng thái) thành chuỗi SQL '…'. Chỉ nhận
+// chữ hoa, số, gạch dưới — mã lạ là lỗi lập trình, không bao giờ là chữ người
+// dùng (caller đã lọc qua danh sách cố định), nên panic thay vì trả SQL hỏng.
+func sqlCode(code string) string {
+	for _, r := range code {
+		if !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+			panic("sqlCode: mã không hợp lệ " + code)
+		}
+	}
+	return "'" + code + "'"
+}
+
+func sqlCodeList[T ~string](codes []T) string {
+	out := make([]string, len(codes))
+	for i, c := range codes {
+		out[i] = sqlCode(string(c))
+	}
+	return strings.Join(out, ",")
+}
+
+// OrderLiveSites: với mỗi đơn trong orderIDs, các nơi đang giữ phần còn sống của
+// đơn (xếp tăng) — MỘT câu lệnh gộp cho cả trang, không truy vấn từng đơn. Đơn
+// không có phần sống nào thì không có trong map (models.OrderSite → BG).
+func (r *SiteRepository) OrderLiveSites(orderIDs []uint) (map[uint][]string, error) {
+	out := make(map[uint][]string, len(orderIDs))
+	if len(orderIDs) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		OrderID        uint
+		ProductionSite string
+	}
+	err := r.db.Raw(`SELECT ls_oi.order_id, ls_b.production_site
+		FROM order_items ls_oi
+		JOIN batch_items ls_bi ON ls_bi.order_item_id = ls_oi.id AND ls_bi.deleted_at IS NULL AND ls_bi.scrapped_at IS NULL
+		JOIN batches ls_b ON ls_b.id = ls_bi.batch_id AND ls_b.deleted_at IS NULL
+		WHERE ls_oi.order_id IN ? AND ls_oi.deleted_at IS NULL
+		AND ls_oi.cancellation_status NOT IN ?
+		GROUP BY ls_oi.order_id, ls_b.production_site`, orderIDs, liveCancelled).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	// Mã nơi lấy nguyên như ô lọc (OrderSiteFilterSQL) để nhãn và lọc không lệch;
+	// cột batches.production_site NOT NULL, ghi qua danh sách nơi cố định.
+	for _, row := range rows {
+		out[row.OrderID] = append(out[row.OrderID], row.ProductionSite)
+	}
+	for id, sites := range out {
+		sort.Strings(sites)
+		out[id] = dedupSorted(sites)
+	}
+	return out, nil
+}
+
+// dedupSorted bỏ phần tử lặp liền nhau của một slice đã xếp.
+func dedupSorted(s []string) []string {
+	if len(s) < 2 {
+		return s
+	}
+	out := s[:1]
+	for _, v := range s[1:] {
+		if v != out[len(out)-1] {
+			out = append(out, v)
+		}
+	}
+	return out
 }

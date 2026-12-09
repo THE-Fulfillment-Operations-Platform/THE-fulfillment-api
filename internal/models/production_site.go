@@ -128,3 +128,33 @@ func EffectivePermsForUser(u *User) []string {
 	}
 	return perms
 }
+
+// ---------- Nơi sản xuất của ĐƠN (Nghĩa 09/12, #12870) ----------
+//
+// Đơn không lưu nơi: nơi của đơn suy từ batch đang giữ các phần CÒN SỐNG của nó
+// (dòng đơn chưa huỷ, phần chưa huỷ ở QC, batch chưa xoá) — cùng định nghĩa với
+// chặn xuất kho "đơn tách 2 nơi" (repositories.SiteRepository.OrderOtherSites).
+
+// SiteSplit: nơi của đơn còn phần sống ở từ hai nơi trở lên ("tách 2 nơi"). Chỉ
+// dùng cho ĐƠN (nhãn, ô lọc ?production_site=SPLIT), không phải mã của batch.
+const SiteSplit = "SPLIT"
+
+// OrderSite: nơi của đơn từ các nơi đang giữ phần còn sống của nó. Chưa phần nào
+// vào batch → BG ("chưa thuộc xưởng nào thì thuộc BG", Nghĩa 09/12); một nơi →
+// nơi đó; từ hai nơi → SiteSplit.
+func OrderSite(liveSites []string) string {
+	switch len(liveSites) {
+	case 0:
+		return DefaultProductionSite
+	case 1:
+		return liveSites[0]
+	default:
+		return SiteSplit
+	}
+}
+
+// IsOrderSiteFilter: giá trị hợp lệ cho ô lọc Nơi SX của danh sách đơn / sản phẩm
+// (một nơi trong danh sách, hoặc SiteSplit).
+func IsOrderSiteFilter(code string) bool {
+	return code == SiteSplit || IsKnownSite(code)
+}
