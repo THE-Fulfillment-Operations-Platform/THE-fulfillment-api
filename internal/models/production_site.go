@@ -158,3 +158,15 @@ func OrderSite(liveSites []string) string {
 func IsOrderSiteFilter(code string) bool {
 	return code == SiteSplit || IsKnownSite(code)
 }
+
+// SiteCodes: mã các nơi theo thứ tự danh sách ("BG", "HN").
+func SiteCodes() []string {
+	out := make([]string, len(ProductionSites))
+	for i, s := range ProductionSites {
+		out[i] = s.Code
+	}
+	return out
+}
+
+// OrderSiteFilterCodes: mọi giá trị hợp lệ của ô lọc Nơi SX của đơn (các nơi + SPLIT).
+func OrderSiteFilterCodes() []string { return append(SiteCodes(), SiteSplit) }

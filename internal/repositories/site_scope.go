@@ -188,47 +188,65 @@ var liveCancelled = []models.CancellationStatus{models.CancellationSeller, model
 
 // OrderSiteFilterSQL: điều kiện WHERE cho ô lọc Nơi SX (?production_site=) của danh
 // sách đơn / sản phẩm, trên đơn id = orderIDExpr, khớp đúng models.OrderSite:
-//   - BG: không còn phần sống ở nơi nào khác BG (gồm đơn chưa vào batch);
-//   - một nơi X khác BG: có phần sống ở X và không phải đơn tách;
-//   - SPLIT (đơn tách): có phần sống a ở nơi khác BG và phần sống b ở nơi khác a.
+//   - BG: KHÔNG có phần sống ở nơi nào khác BG (gồm đơn không phần nào ở batch);
+//   - một nơi X khác BG: CÓ phần sống ở X và KHÔNG có phần sống ở nơi khác X;
+//   - SPLIT (đơn tách): với một nơi s khác BG, CÓ phần sống ở s và CÓ phần sống ở
+//     nơi khác s (OR qua các nơi khác BG khi danh sách có hơn một).
 //
-// Mọi tập đơn ở đây đều xoay quanh phần ở nơi KHÁC BG nên nhỏ (BG là nơi mặc
-// định). Câu con không tương quan với dòng danh sách, và phép "thuộc tập" bọc
-// trong `(… IN …) IS TRUE` / `NOT IN` để Postgres KHÔNG kéo nó thành phép nối mà
-// tính tập một lần rồi tra bảng băm (hashed SubPlan). Đo 09/12 trên 144.000 sản
-// phẩm giả, có lọc ngày, ép kế hoạch chung (pgx chạy prepared statement: từ lần
-// thứ 6 Postgres dùng kế hoạch chung không biết khoảng ngày): bản kéo thành phép
-// nối mất 0,5 s đến 70 s mỗi câu, bản này 140–180 ms (riêng câu đếm có lọc; cả
-// yêu cầu /api/items trang 1 ~310–345 ms so với ~280 ms không lọc). Bản EXISTS
-// tương quan theo đơn nhanh ở 5 lần đầu rồi chậm lên ~1 s; COUNT(DISTINCT) theo
-// đơn chậm sẵn.
+// Viết bằng EXISTS / NOT EXISTS tương quan theo đơn để Postgres đổi thành semi /
+// anti join: băm được thì băm (thiếu work_mem thì tràn ra đĩa, chậm dần chứ không
+// rơi vực), không thì dò chỉ mục order_items(order_id) → batch_items(order_item_id)
+// → batches theo từng đơn — chi phí có trần theo số dòng. Bản 0faf26a dùng
+// `(id IN (tập)) IS TRUE` / `NOT IN (tập)`: nhanh khi tập băm vừa work_mem ×
+// hash_mem_multiplier, vượt là Postgres dò tuyến tính tập đó cho TỪNG dòng (người
+// soát 09/12: work_mem=64kB, lọc BG > 60 s); thêm DISTINCT cũng không cứu được.
+// Đo 09/12, câu đếm danh sách sản phẩm (EXPLAIN ANALYZE, bản sao ffm_perf cục bộ
+// 140.000 sản phẩm giả, 3% dòng huỷ): bản cũ BG / HN / SPLIT 49 / 81 / 60 ms, khi
+// work_mem=64kB > 30 s / > 30 s / 3,4 s; bản này 41 / 23 / 31 ms, 64kB 90 / 39 / 40
+// ms. Riêng kế hoạch chung CÓ lọc ngày (pgx từ lần thứ 6 khi plan_cache_mode=auto:
+// không biết khoảng ngày nên tưởng ít dòng) Postgres dò từng dòng: cả lượt đếm +
+// trang + đếm đơn 0,6–0,7 s (bản cũ 0,12–0,3 s); hết khi bật force_custom_plan.
 //
 // Mã nơi và trạng thái huỷ viết thẳng vào câu lệnh (hằng trong code, mã nơi đã qua
-// danh sách cố định, không có chữ người dùng gõ). ok=false khi site không phải
-// giá trị lọc hợp lệ (caller bỏ qua).
+// danh sách cố định, không có chữ người dùng gõ). site rỗng → ok=false (không lọc);
+// site lạ (handler đã trả 400 INVALID_PRODUCTION_SITE trước) → không ra đơn nào.
 func OrderSiteFilterSQL(orderIDExpr, site string) (sql string, args []any, ok bool) {
-	liveParts := func(p string) string {
-		return `FROM order_items ` + p + `_oi
+	if site == "" {
+		return "", nil, false
+	}
+	// has: đơn orderIDExpr có phần sống (bí danh p) thoả cond.
+	has := func(p, cond string) string {
+		return `EXISTS (SELECT 1 FROM order_items ` + p + `_oi
 		JOIN batch_items ` + p + `_bi ON ` + p + `_bi.order_item_id = ` + p + `_oi.id AND ` + p + `_bi.deleted_at IS NULL AND ` + p + `_bi.scrapped_at IS NULL
 		JOIN batches ` + p + `_b ON ` + p + `_b.id = ` + p + `_bi.batch_id AND ` + p + `_b.deleted_at IS NULL
-		WHERE ` + p + `_oi.deleted_at IS NULL AND ` + p + `_oi.cancellation_status NOT IN (` + sqlCodeList(liveCancelled) + `)`
+		WHERE ` + p + `_oi.order_id = ` + orderIDExpr + ` AND ` + p + `_oi.deleted_at IS NULL
+		AND ` + p + `_oi.cancellation_status NOT IN (` + sqlCodeList(liveCancelled) + `) AND ` + cond + `)`
 	}
-	bg := sqlCode(models.DefaultProductionSite)
-	// Đơn có phần sống ở nơi khác BG.
-	notBG := `SELECT a_oi.order_id ` + liveParts("a") + ` AND a_b.production_site <> ` + bg
-	// Đơn tách: phần a ở nơi khác BG, phần b (cùng đơn) ở nơi khác a.
-	split := notBG + ` AND EXISTS (SELECT 1 ` + liveParts("b") + `
-		AND b_oi.order_id = a_oi.order_id AND b_b.production_site <> a_b.production_site)`
+	// only: đơn có phần sống ở nơi code và không có phần sống ở nơi nào khác.
+	at := func(code string) string {
+		c := sqlCode(code)
+		return has("x", `x_b.production_site = `+c) + ` AND NOT ` + has("y", `y_b.production_site <> `+c)
+	}
 	switch {
 	case site == models.SiteSplit:
-		return `(` + orderIDExpr + ` IN (` + split + `)) IS TRUE`, nil, true
+		var terms []string
+		for _, s := range models.ProductionSites {
+			if s.Code == models.DefaultProductionSite {
+				continue
+			}
+			c := sqlCode(s.Code)
+			terms = append(terms, `(`+has("x", `x_b.production_site = `+c)+` AND `+has("y", `y_b.production_site <> `+c)+`)`)
+		}
+		if len(terms) == 0 {
+			return `1 = 0`, nil, true
+		}
+		return `(` + strings.Join(terms, ` OR `) + `)`, nil, true
 	case site == models.DefaultProductionSite:
-		return orderIDExpr + ` NOT IN (` + notBG + `)`, nil, true
+		return `NOT ` + has("x", `x_b.production_site <> `+sqlCode(site)), nil, true
 	case models.IsKnownSite(site):
-		at := `SELECT a_oi.order_id ` + liveParts("a") + ` AND a_b.production_site = ` + sqlCode(site)
-		return `(` + orderIDExpr + ` IN (` + at + `)) IS TRUE AND ` + orderIDExpr + ` NOT IN (` + split + `)`, nil, true
+		return at(site), nil, true
 	}
-	return "", nil, false
+	return `1 = 0`, nil, true
 }
 
 // sqlCode: một mã hằng (nơi sản xuất, trạng thái) thành chuỗi SQL '…'. Chỉ nhận

@@ -298,8 +298,9 @@ func TestSiteScope_Lists(t *testing.T) {
 	if _, r, _ := h.do("GET", "/api/batches?production_site=hn", "admin", ""); !sameIDs(siteIDs(t, r.Data, "id"), []uint{f.batchHN.ID}) {
 		t.Errorf("admin lọc production_site=hn: %s", string(r.Data))
 	}
-	if code, _, _ := h.do("GET", "/api/batches?production_site=XX", "admin", ""); code != http.StatusBadRequest {
-		t.Errorf("production_site lạ: %d, muốn 400", code)
+	if code, r, body := h.do("GET", "/api/batches?production_site=XX", "admin", ""); code != http.StatusBadRequest ||
+		r.Error == nil || r.Error.Code != services.InvalidSiteCode {
+		t.Errorf("production_site lạ: %d %s, muốn 400 %s", code, truncate(body), services.InvalidSiteCode)
 	}
 	// Danh sách batch trả production_site.
 	_, r, _ := h.do("GET", "/api/batches", "admin", "")
@@ -809,9 +810,26 @@ func TestSiteScope_OrderSiteLabelAndFilter(t *testing.T) {
 			t.Errorf("items ?production_site=%s: %v, muốn %v", c.site, got, c.wantItems)
 		}
 	}
-	// Giá trị lạ = không lọc (như các ô lọc khác).
-	if got, all := filterOrders("admin", "XX"), filterOrders("admin", ""); !sameIDs(got, all) {
-		t.Errorf("orders ?production_site=XX lọc mất đơn: %v, muốn %v", got, all)
+	// Giá trị lạ → 400 INVALID_PRODUCTION_SITE, ở danh sách lẫn mọi file xuất dùng
+	// chung bộ lọc (không âm thầm bỏ lọc rồi ra đủ mọi đơn); câu nêu giá trị hợp lệ.
+	for _, c := range []struct{ who, path string }{
+		{"admin", "/api/orders?production_site=XX"},
+		{"admin", "/api/items?production_site=HP"},
+		{"admin", "/api/items?production_site=SPLIT,HN"},
+		{"hnops", "/api/items?production_site=HP"},
+		{"admin", "/api/items/export.xlsx?production_site=HP"},
+		{"tech", "/api/orders/export/import-template.xlsx?production_site=HP"},
+		{"admin", "/api/orders/tracking/export.xlsx?production_site=HP"},
+	} {
+		code, r, body := h.do("GET", c.path, c.who, "")
+		if code != http.StatusBadRequest || r.Error == nil || r.Error.Code != services.InvalidSiteCode ||
+			!strings.Contains(r.Error.Message, "BG, HN, SPLIT") {
+			t.Errorf("%s as %s: %d %s, muốn 400 %s kèm giá trị hợp lệ", c.path, c.who, code, truncate(body), services.InvalidSiteCode)
+		}
+	}
+	// Rỗng = không lọc, như khi không gửi.
+	if got, all := filterOrders("admin", ""), orders("admin", ""); len(got) != len(wantSite) || len(all) < len(wantSite) {
+		t.Errorf("orders ?production_site= (rỗng) phải ra đủ: %v", got)
 	}
 
 	// Tài khoản HN: ô lọc chỉ thu hẹp trong phần HN thấy (luật THẤY giữ nguyên: mọi
@@ -827,6 +845,8 @@ func TestSiteScope_OrderSiteLabelAndFilter(t *testing.T) {
 			if !hnVisible[it.Order.ID] {
 				t.Errorf("hnops items ?production_site=%q thấy đơn %d ngoài phần HN", site, it.Order.ID)
 			}
+			// Nhãn là của CẢ đơn dù HN chỉ thấy dòng của mình (đơn tách vẫn SPLIT).
+			check("items hnops", it.Order)
 		}
 	}
 	if got := filterOrders("hnops", "SPLIT"); !sameIDs(got, []uint{f.orderSplit.ID}) {

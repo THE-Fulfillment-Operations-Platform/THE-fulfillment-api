@@ -70,7 +70,11 @@ func (h *Handlers) PreviewTrackingImport(c *gin.Context) {
 // re-importable through POST /api/orders/tracking/import once the "Mã vận đơn"
 // column is filled. GET /api/orders/tracking/export.xlsx
 func (h *Handlers) DownloadJourneyExport(c *gin.Context) {
-	data, filename, err := h.svc.Order.JourneyExportXLSX(orderFilterFrom(c))
+	f, ok := orderFilterOrFail(c)
+	if !ok {
+		return
+	}
+	data, filename, err := h.svc.Order.JourneyExportXLSX(f)
 	if err != nil {
 		response.Fail(c, err)
 		return

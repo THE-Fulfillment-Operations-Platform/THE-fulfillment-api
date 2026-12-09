@@ -489,15 +489,15 @@ paths:
           in: query
           description: >-
             Nơi sản xuất của ĐƠN, suy từ batch đang giữ các phần còn sống (dòng đơn
-            chưa huỷ, phần chưa huỷ ở QC, batch chưa xoá): BG (gồm đơn chưa vào batch
-            nào), HN, hoặc SPLIT = đơn tách 2 nơi. Không phân biệt hoa thường; giá trị
-            lạ = không lọc. AND với giới hạn nơi của tài khoản, không nới được. Từ 09/12/2026.
+            chưa huỷ, phần chưa huỷ ở QC, batch chưa xoá): BG (gồm đơn không phần nào đang ở
+            batch), HN, hoặc SPLIT = đơn tách 2 nơi. Không phân biệt hoa thường; rỗng = không
+            lọc; giá trị lạ (vd "HP", "SPLIT,HN") → 400 INVALID_PRODUCTION_SITE. AND với giới hạn nơi của tài khoản, không nới được. Từ 09/12/2026.
           schema: { type: string, enum: [BG, HN, SPLIT] }
         - name: with_site
           in: query
           description: >-
             Trả kèm production_site (BG / HN / SPLIT) và production_sites (các nơi
-            đang giữ phần còn sống, xếp tăng; rỗng = chưa vào batch) trên đơn — một
+            đang giữ phần còn sống, xếp tăng; rỗng = không phần nào đang ở batch) trên đơn — một
             câu lệnh gộp nữa cho cả trang. Chi tiết đơn GET /api/orders/{id} luôn có.
           schema: { type: boolean }
         - { name: page, in: query, schema: { type: integer } }
@@ -716,16 +716,16 @@ paths:
           in: query
           description: >-
             Nơi sản xuất của ĐƠN, suy từ batch đang giữ các phần còn sống (dòng đơn
-            chưa huỷ, phần chưa huỷ ở QC, batch chưa xoá): BG (gồm đơn chưa vào batch
-            nào), HN, hoặc SPLIT = đơn tách 2 nơi. Không phân biệt hoa thường; giá trị
-            lạ = không lọc. AND với giới hạn nơi của tài khoản, không nới được. Cũng áp
+            chưa huỷ, phần chưa huỷ ở QC, batch chưa xoá): BG (gồm đơn không phần nào đang ở
+            batch), HN, hoặc SPLIT = đơn tách 2 nơi. Không phân biệt hoa thường; rỗng = không
+            lọc; giá trị lạ (vd "HP", "SPLIT,HN") → 400 INVALID_PRODUCTION_SITE. AND với giới hạn nơi của tài khoản, không nới được. Cũng áp
             cho các file xuất dùng chung bộ lọc. Từ 09/12/2026.
           schema: { type: string, enum: [BG, HN, SPLIT] }
         - name: with_site
           in: query
           description: >-
             Trả kèm production_site (BG / HN / SPLIT) và production_sites (các nơi
-            đang giữ phần còn sống, xếp tăng; rỗng = chưa vào batch) trên order của từng dòng — một
+            đang giữ phần còn sống, xếp tăng; rỗng = không phần nào đang ở batch) trên order của từng dòng — một
             câu lệnh gộp nữa cho cả trang. Chi tiết đơn GET /api/orders/{id} luôn có.
           schema: { type: boolean }
         - { name: label, in: query, description: "yes = đơn đã có link label ngoài, no = chưa", schema: { type: string, enum: ["yes", "no"] } }
