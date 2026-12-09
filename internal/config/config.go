@@ -58,6 +58,9 @@ type Config struct {
 	// (and, behind a shared pooler, one of the precious client slots) forever.
 	// 0 disables the cap.
 	DBStatementTimeout time.Duration
+	// DBPlanCacheMode is applied with SET on every new connection (see
+	// database.Connect). "" = leave the server default (auto).
+	DBPlanCacheMode string
 
 	// Largest accepted request body. Uploads (Excel imports) are buffered in
 	// memory while parsing, so this is also a memory-safety cap.
@@ -187,6 +190,12 @@ func Load() *Config {
 		// milliseconds) while still cutting genuinely stuck statements loose. Raise
 		// it temporarily for heavy one-off migrations.
 		DBStatementTimeout: time.Duration(getEnvAsInt("DB_STATEMENT_TIMEOUT_SECONDS", 60)) * time.Second,
+
+		// force_custom_plan: with PrepareStmt on, Postgres switches a statement to a
+		// GENERIC plan on its 6th run on a connection; for the item list that plan is
+		// 5-10x slower (NOT IN ($1,$2) and the date range are unknown at plan time).
+		// "auto" restores the old behaviour, "" skips the SET.
+		DBPlanCacheMode: strings.ToLower(strings.TrimSpace(getEnv("DB_PLAN_CACHE_MODE", "force_custom_plan"))),
 
 		MaxBodyBytes: int64(getEnvAsInt("MAX_BODY_MB", 32)) << 20,
 
