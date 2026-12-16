@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -365,6 +366,9 @@ func exportQCBlock(o *models.Order) (string, int, int) {
 // An order with products not QC-passed (or waiting in a basket) is refused with
 // 409; OWNER / ADMIN may force it with a reason, which is audited.
 func (s *PackingService) exportScanned(ctx context.Context, actor Actor, order *models.Order, opts ShipSendOptions) (*ScannedShip, error) {
+	if order.SellerStatus.HandedOver() {
+		return nil, s.alreadyOutError(order)
+	}
 	if reason := exportBlockReason(order); reason != "" {
 		return nil, apperr.Conflict(reason)
 	}
@@ -507,6 +511,25 @@ func (s *PackingService) shipOneNote(actor Actor, order *models.Order, note stri
 	err := s.repo.DB.Transaction(func(tx *gorm.DB) error {
 		txRepo := repositories.New(tx)
 
+		// Claim the order first, with the "not yet out" state IN the WHERE. Two
+		// scans of one parcel that land together (scanner double-fire, two
+		// stations) both passed the in-memory check above; Postgres makes the
+		// second UPDATE wait on the row lock, re-check the WHERE after the first
+		// commits and touch 0 rows — so only one handoff is ever written
+		// (order 107816 got two, 33 ms apart, on 22/11/2026).
+		claim := tx.Model(&models.Order{}).
+			Where("id = ? AND seller_status NOT IN ?", order.ID, models.HandedOverStatuses).
+			Updates(map[string]interface{}{
+				"seller_status":  models.SellerStatusHandedOff,
+				"handed_over_at": gorm.Expr("COALESCE(handed_over_at, ?)", now),
+			})
+		if claim.Error != nil {
+			return claim.Error
+		}
+		if claim.RowsAffected == 0 {
+			return errOrderAlreadyOut
+		}
+
 		handoff = &models.Handoff{
 			OrderID: &order.ID, Carrier: s.carrier.Name(),
 			Status: models.HandoffHandedOff, HandedOffByID: actor.IDPtr(), HandedOffAt: now,
@@ -535,6 +558,9 @@ func (s *PackingService) shipOneNote(actor Actor, order *models.Order, note stri
 	})
 	if err != nil {
 		order.SellerStatus = previousStatus
+		if errors.Is(err, errOrderAlreadyOut) {
+			return nil, s.alreadyOutError(order)
+		}
 		return nil, fmt.Errorf("không ghi được bàn giao: %w", err)
 	}
 
@@ -554,3 +580,69 @@ func canShipToCarrier(a Actor) bool {
 }
 
 // (dedupeIDs lives in catalog_service.go — same job, same package.)
+
+// ErrCodeOrderAlreadyOut is the error.code of a scan refused because the order
+// already left the warehouse ("Đơn đã xuất kho / đã gửi rồi"). The scan screen
+// keys its red banner + error beep off it (anh Kiên 16/12/2026: "đơn đã đi rồi
+// vẫn quét được, trùng nhiều quá").
+const ErrCodeOrderAlreadyOut = "don_da_xuat"
+
+// errOrderAlreadyOut: the conditional claim in shipOneNote touched no row — a
+// concurrent scan got there first.
+var errOrderAlreadyOut = errors.New("order already handed over")
+
+// AlreadyOutDetails is error.details of a don_da_xuat refusal: when, by whom and
+// how the order went out the first time, so the station can tell a double scan
+// from a wrong parcel.
+type AlreadyOutDetails struct {
+	OrderID      uint       `json:"order_id"`
+	InternalCode string     `json:"internal_code"`
+	SellerStatus string     `json:"seller_status"`
+	HandoffCode  string     `json:"handoff_code,omitempty"`
+	Note         string     `json:"note,omitempty"`
+	At           *time.Time `json:"at,omitempty"`
+	ByName       string     `json:"by_name,omitempty"`
+	ByEmail      string     `json:"by_email,omitempty"`
+}
+
+// alreadyOutError builds the 409 don_da_xuat answer from the order's latest
+// handoff (falls back to handed_over_at when there is none, e.g. a status the
+// tracking sync moved).
+func (s *PackingService) alreadyOutError(order *models.Order) error {
+	d := AlreadyOutDetails{OrderID: order.ID, InternalCode: order.InternalCode, SellerStatus: string(models.SellerStatusHandedOff)}
+	var cur models.Order
+	if err := s.repo.DB.Select("id", "seller_status", "handed_over_at").First(&cur, order.ID).Error; err == nil {
+		if cur.SellerStatus != "" {
+			d.SellerStatus = string(cur.SellerStatus)
+		}
+		d.At = cur.HandedOverAt
+	}
+	var h models.Handoff
+	if err := s.repo.DB.Where("order_id = ?", order.ID).Order("handed_off_at DESC, id DESC").First(&h).Error; err == nil {
+		at := h.HandedOffAt
+		d.At, d.HandoffCode, d.Note = &at, h.Code, h.Note
+		if h.HandedOffByID != nil {
+			var u models.User
+			if err := s.repo.DB.Select("id", "email", "full_name").First(&u, *h.HandedOffByID).Error; err == nil {
+				d.ByName, d.ByEmail = u.FullName, u.Email
+			}
+		}
+	}
+	msg := "Đơn " + order.InternalCode + " đã xuất kho / đã gửi rồi"
+	if d.At != nil {
+		msg += " lúc " + d.At.In(vnZone()).Format("15:04 02/01")
+	}
+	if d.ByName != "" {
+		msg += " bởi " + d.ByName
+	} else if d.ByEmail != "" {
+		msg += " bởi " + d.ByEmail
+	}
+	return apperr.New(http.StatusConflict, ErrCodeOrderAlreadyOut, msg).WithDetails(d)
+}
+
+func vnZone() *time.Location {
+	if loc, err := time.LoadLocation("Asia/Ho_Chi_Minh"); err == nil {
+		return loc
+	}
+	return time.FixedZone("ICT", 7*3600)
+}
