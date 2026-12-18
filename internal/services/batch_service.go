@@ -704,6 +704,33 @@ func (s *BatchService) Delete(actor Actor, batchID uint) error {
 				return apperr.Unprocessable("Batch " + b.Code + " đã đóng — được giữ làm lịch sử sản xuất, không xoá.")
 			}
 		}
+		itemIDs, parts, links, err = deleteBatchesTx(txRepo, ids)
+		return err
+	})
+	if err != nil {
+		if ae, ok := apperr.As(err); ok {
+			return ae
+		}
+		return apperr.Internal("could not delete batch").Wrap(err)
+	}
+
+	// The released items derive their status from whatever parts remain in other
+	// batches — none left means back to PENDING and the batching pool. Items whose
+	// cancellation was approved are skipped by the roll-up itself and keep the
+	// status they reached (CUT, QC_PASSED…).
+	_, _ = recomputeOrderItemStatuses(s.repo, itemIDs, actor)
+
+	summary, meta := batchDeleteAudit(batch.Code, itemIDs, parts, links)
+	s.audit.Log(actor, "BATCH_DELETE", "batch", &batch.ID, summary, meta)
+	return nil
+}
+
+// deleteBatchesTx là phần ghi của lệnh xoá batch, dùng chung cho xoá một batch
+// (Delete) và xoá nhiều batch (BulkDelete): chặn phần đã sản xuất của dòng đơn
+// chưa duyệt huỷ, gỡ link in/cắt khỏi item, xoá cứng phần batch, xoá mềm link +
+// header. Caller đã kiểm header (PENDING, chưa đóng) trong cùng transaction.
+func deleteBatchesTx(txRepo *repositories.Repositories, ids []uint) (itemIDs []uint, parts []repositories.BatchDeletePart, links []models.BatchLink, err error) {
+	err = func() error {
 		// Một phần đã sản xuất (hoặc ghi bỏ ở QC) chỉ được đi theo batch khi dòng
 		// đơn của nó đã DUYỆT HUỶ. Còn một phần như thế của dòng chưa huỷ là chặn.
 		parts, err = txRepo.Batch.PartsForDelete(ids)
@@ -750,23 +777,8 @@ func (s *BatchService) Delete(actor Actor, batchID uint) error {
 			return err
 		}
 		return txRepo.Batch.SoftDeleteBatches(ids)
-	})
-	if err != nil {
-		if ae, ok := apperr.As(err); ok {
-			return ae
-		}
-		return apperr.Internal("could not delete batch").Wrap(err)
-	}
-
-	// The released items derive their status from whatever parts remain in other
-	// batches — none left means back to PENDING and the batching pool. Items whose
-	// cancellation was approved are skipped by the roll-up itself and keep the
-	// status they reached (CUT, QC_PASSED…).
-	_, _ = recomputeOrderItemStatuses(s.repo, itemIDs, actor)
-
-	summary, meta := batchDeleteAudit(batch.Code, itemIDs, parts, links)
-	s.audit.Log(actor, "BATCH_DELETE", "batch", &batch.ID, summary, meta)
-	return nil
+	}()
+	return itemIDs, parts, links, err
 }
 
 // deleteBlockingParts trả các phần chặn xoá batch: đã sản xuất (qua PENDING hoặc

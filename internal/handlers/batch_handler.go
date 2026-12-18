@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -416,6 +417,84 @@ func (h *Handlers) SetBatchProductionSite(c *gin.Context) {
 		return
 	}
 	res, err := h.svc.Batch.SetProductionSite(actor(c), in)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
+// ---------- Thao tác theo lô (anh Kiên 18/12/2026) ----------
+
+// parseIDList đọc "1,2,3" thành danh sách id; phần tử không phải số → false.
+func parseIDList(raw string) ([]uint, bool) {
+	var ids []uint
+	for _, p := range strings.Split(raw, ",") {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		n, err := strconv.ParseUint(p, 10, 64)
+		if err != nil {
+			return nil, false
+		}
+		ids = append(ids, uint(n))
+	}
+	return ids, true
+}
+
+// BatchLinkSampleXLSX: file mẫu 2 cột "Mã batch | Link".
+// GET /api/batches/links/sample.xlsx
+func (h *Handlers) BatchLinkSampleXLSX(c *gin.Context) {
+	data, filename, err := h.svc.Batch.BatchLinkSampleXLSX()
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+	c.Data(http.StatusOK, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data)
+}
+
+// ExportBatchesDetailXLSX: nhiều batch trong một file — sheet "Tổng hợp" + mỗi
+// batch một sheet. GET /api/batches/export-detail.xlsx?ids=1,2,3
+func (h *Handlers) ExportBatchesDetailXLSX(c *gin.Context) {
+	ids, ok := parseIDList(c.Query("ids"))
+	if !ok {
+		response.Fail(c, badRequest("Danh sách batch không hợp lệ"))
+		return
+	}
+	data, filename, err := h.svc.Batch.BatchesDetailXLSX(actor(c), ids)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+	c.Data(http.StatusOK, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data)
+}
+
+// PreviewBulkDeleteBatches: batch nào xoá được, batch nào bị chặn (kèm lý do).
+// Không ghi gì. POST /api/batches/bulk-delete/preview {batch_ids}
+func (h *Handlers) PreviewBulkDeleteBatches(c *gin.Context) {
+	var in services.BulkDeleteBatchesInput
+	if !bindJSON(c, &in) {
+		return
+	}
+	res, err := h.svc.Batch.PreviewBulkDelete(actor(c), in.BatchIDs)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
+// BulkDeleteBatches xoá các batch đã xác nhận trong một transaction; một batch
+// không còn xoá được thì không xoá batch nào. POST /api/batches/bulk-delete {batch_ids}
+func (h *Handlers) BulkDeleteBatches(c *gin.Context) {
+	var in services.BulkDeleteBatchesInput
+	if !bindJSON(c, &in) {
+		return
+	}
+	res, err := h.svc.Batch.BulkDelete(actor(c), in)
 	if err != nil {
 		response.Fail(c, err)
 		return

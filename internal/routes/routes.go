@@ -473,6 +473,13 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 		batches.GET("/links/export.xlsx", batchManage, h.ExportBatchLinksXLSX)
 		batches.POST("/links/import/preview", batchManage, h.PreviewBatchLinkImport)
 		batches.POST("/links/import/commit", batchManage, h.CommitBatchLinkImport)
+		// Thao tác theo lô (anh Kiên 18/12): file mẫu 2 cột gắn link, xuất Excel
+		// nhiều batch (cùng quyền với xuất một batch), xoá nhiều batch (cùng quyền
+		// với xoá một batch). Batch nơi khác: service coi như không có.
+		batches.GET("/links/sample.xlsx", batchManage, h.BatchLinkSampleXLSX)
+		batches.GET("/export-detail.xlsx", batchRead, h.ExportBatchesDetailXLSX)
+		batches.POST("/bulk-delete/preview", batchManage, h.PreviewBulkDeleteBatches)
+		batches.POST("/bulk-delete", batchManage, h.BulkDeleteBatches)
 		batches.PATCH("/:id/links", batchManage, h.SetBatchLink)
 		// PUT thay cả CẶP link in+cắt nguyên tử (một transaction, fan-out cả hai).
 		batches.PUT("/:id/links", batchManage, h.SetBatchLinkPair)

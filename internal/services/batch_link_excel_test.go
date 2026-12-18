@@ -208,8 +208,8 @@ func TestPreviewBatchLinkImport_MatchesByIdNotRowOrder(t *testing.T) {
 }
 
 // TestPreviewBatchLinkImport_Blockers: every tampered or invalid row is a
-// blocking error, and one blocker pins CanCommit to false for the WHOLE file —
-// no silent partial import.
+// blocking error; a file with no applicable row has CanCommit=false —
+// error rows are never written.
 func TestPreviewBatchLinkImport_Blockers(t *testing.T) {
 	db, svc, batches := newExcelFixture(t)
 	good := importRowsFor(batches[:1], "https://f/p", "https://f/c")[0]
@@ -576,8 +576,9 @@ func TestBatchLinkImport_ShortFileByBatchCode(t *testing.T) {
 	if prev.Rows[2].Severity != BatchLinkRowError || prev.Rows[2].Code != BatchLinkIssueNotFound {
 		t.Errorf("unknown code row = %+v", prev.Rows[2])
 	}
-	if prev.CanCommit {
-		t.Fatal("a file with an unknown batch must not be committable")
+	// Từ 18/12 (anh Kiên): dòng lỗi bị bỏ qua, các dòng hợp lệ vẫn xác nhận được.
+	if !prev.CanCommit || prev.Summary.Errors != 1 {
+		t.Fatalf("valid rows must stay committable next to an unknown batch: %+v", prev.Summary)
 	}
 
 	// Without the bad line it goes through and both links carry the folder.

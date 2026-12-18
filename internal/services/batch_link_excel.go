@@ -350,9 +350,10 @@ type BatchLinkImportSummary struct {
 	Unchanged int `json:"unchanged"`
 }
 
-// BatchLinkImportPreview is the full dry-run result. CanCommit is false the
-// moment ANY row is a blocking error: the file is fixed and re-uploaded as a
-// whole, never silently half-applied.
+// BatchLinkImportPreview is the full dry-run result. CanCommit is true when at
+// least one row is applicable: error rows are listed and SKIPPED (anh Kiên
+// 18/12/2026 — "chỉ ghi dòng hợp lệ"); the client sends only the valid rows and
+// the commit re-checks each of them under lock in one transaction.
 type BatchLinkImportPreview struct {
 	Summary   BatchLinkImportSummary      `json:"summary"`
 	Rows      []BatchLinkImportPreviewRow `json:"rows"`
@@ -428,6 +429,9 @@ func (s *BatchService) PreviewBatchLinkImport(actor Actor, rows []BatchLinkImpor
 			fail(BatchLinkIssueDuplicate, "Batch này xuất hiện ở nhiều dòng trong file — không biết dòng nào đúng")
 		default:
 			ref := refs[r.BatchID]
+			if ref != nil && !batchVisibleTo(actor, ref) {
+				ref = nil // batch của nơi sản xuất khác: như không có
+			}
 			if ref == nil {
 				fail(BatchLinkIssueNotFound, "Không tìm thấy batch với Batch ID này")
 				break
@@ -492,7 +496,9 @@ func (s *BatchService) PreviewBatchLinkImport(actor Actor, rows []BatchLinkImpor
 		}
 		preview.Rows = append(preview.Rows, out)
 	}
-	preview.CanCommit = preview.Summary.Errors == 0 && preview.Summary.TotalRows > 0
+	// Dòng lỗi bị BỎ QUA, không chặn cả file (anh Kiên 18/12): xác nhận ghi các
+	// dòng hợp lệ. Commit vẫn kiểm lại từng dòng gửi lên dưới khoá.
+	preview.CanCommit = preview.Summary.OK+preview.Summary.Warnings > 0
 	return preview, nil
 }
 
@@ -599,6 +605,9 @@ func (s *BatchService) CommitBatchLinkImport(actor Actor, in BatchLinkImportComm
 		}
 		for _, r := range rows {
 			batch := byID[r.batchID]
+			if batch != nil && !batchVisibleTo(actor, batch) {
+				batch = nil
+			}
 			if batch == nil {
 				return apperr.Unprocessable(fmt.Sprintf("Batch ID %d không còn tồn tại — tải lại file và xem trước lại", r.batchID))
 			}
