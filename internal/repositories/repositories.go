@@ -80,6 +80,8 @@ type Repositories struct {
 	ShippingChannel *ShippingChannelRepository
 	// Site: nơi sản xuất — tài khoản bị giới hạn thấy / thao tác được gì (site_scope.go).
 	Site *SiteRepository
+	// Deadline: hạn sản xuất + đếm quá hạn (deadline_repo.go).
+	Deadline *DeadlineRepository
 }
 
 // New builds the repository bundle from a GORM handle.
@@ -113,5 +115,6 @@ func New(db *gorm.DB) *Repositories {
 
 		ShippingChannel: &ShippingChannelRepository{db: db},
 		Site:            &SiteRepository{db: db},
+		Deadline:        &DeadlineRepository{db: db},
 	}
 }

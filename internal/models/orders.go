@@ -234,6 +234,9 @@ type Order struct {
 	// sách chỉ điền khi gọi kèm ?with_site=1 (một câu lệnh gộp cho cả trang).
 	ProductionSite  string   `json:"production_site,omitempty" gorm:"-"`
 	ProductionSites []string `json:"production_sites,omitempty" gorm:"-"`
+	// Deadline: hạn sản xuất (deadline.go), chỉ điền ở danh sách / chi tiết khi
+	// đơn còn tính hạn. Không lưu.
+	Deadline *DeadlineInfo `json:"deadline,omitempty" gorm:"-"`
 }
 
 func (Order) TableName() string { return "orders" }
