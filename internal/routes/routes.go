@@ -428,11 +428,6 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 	// refusing here made a sidebar poll 403 every 30 seconds for the whole
 	// session (silently — the badge treats any failure as "keep the old number").
 	authd.GET("/action-counts", internalRead, h.ActionCounts)
-	// Cảnh báo quá hạn (anh Kiên 19/12): thời gian SX theo nơi + số đếm cho banner.
-	// Đọc: mọi tài khoản nội bộ (đếm theo nơi của tài khoản). Sửa: admin.
-	authd.GET("/production-deadlines", internalRead, h.ProductionDeadlines)
-	authd.PUT("/production-deadlines", adminOwner, h.SetProductionDeadline)
-	authd.GET("/overdue-summary", internalRead, h.OverdueSummary)
 
 	// Design queue. The material buckets also feed "tạo batch" on the batch
 	// screen.

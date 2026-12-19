@@ -138,8 +138,6 @@ func batchFilterFrom(c *gin.Context) repositories.BatchFilter {
 		Stages: stringListQuery(c, "stage"),
 		// ?sort=oldest — cũ nhất trước (cột còn việc của bảng); mặc định mới nhất trước.
 		Sort: strings.TrimSpace(c.Query("sort")),
-		// ?overdue=1 — chỉ batch trễ (giữ phần của đơn quá hạn chưa xuất kho).
-		Overdue: c.Query("overdue") == "1" || c.Query("overdue") == "true",
 		// ?production_site=BG|HN — ô lọc "Nơi SX".
 		ProductionSite: models.NormalizeSite(c.Query("production_site")),
 		// Tài khoản bị giới hạn nơi sản xuất: ép, không lấy từ URL.

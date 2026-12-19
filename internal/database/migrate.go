@@ -59,8 +59,6 @@ func AutoMigrate(db *gorm.DB) error {
 		&models.CarrierShipment{},
 		// one-time data changes already applied
 		&models.DataMigration{},
-		// hạn sản xuất theo nơi (cảnh báo quá hạn, anh Kiên 19/12)
-		&models.ProductionDeadline{},
 	); err != nil {
 		return fmt.Errorf("database: auto-migrate: %w", err)
 	}
@@ -459,9 +457,6 @@ func ensurePerformanceIndexes(db *gorm.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_orders_handed_over_at ON orders (handed_over_at DESC) WHERE deleted_at IS NULL AND handed_over_at IS NOT NULL`,
 		// Nhật ký hoạt động lọc theo khoảng ngày (date_from / date_to).
 		`CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs (created_at)`,
-		// Cảnh báo quá hạn (repositories/deadline_repo.go): đơn còn trong xưởng theo
-		// ngày vào hệ thống — chỉ phần đơn chưa xuất kho, nhỏ hơn hẳn cả bảng.
-		`CREATE INDEX IF NOT EXISTS idx_orders_open_created ON orders (created_at) WHERE deleted_at IS NULL AND seller_status IN ('PRODUCTION', 'PACKED')`,
 		// Item list filtered by internal_status (design/QC/packing views).
 		`CREATE INDEX IF NOT EXISTS idx_order_items_status_page ON order_items (internal_status, id DESC) WHERE deleted_at IS NULL`,
 		// Item cancellation-request queue: status filter + ORDER BY requested_at.

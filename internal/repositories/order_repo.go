@@ -893,12 +893,6 @@ type ItemFilter struct {
 	// WithSeller adds the parent order's seller (1 extra round trip). Only screens
 	// that print the seller's name need it.
 	WithSeller bool
-
-	// Overdue: lọc quá hạn (OverdueOnly | DueSoonOnly, deadline_repo.go) theo
-	// Deadlines tại thời điểm Now. Rỗng = không lọc.
-	Overdue   string
-	Deadlines models.DeadlineDays
-	Now       time.Time
 }
 
 // itemOrderClause maps a whitelisted sort key + direction to a safe SQL ORDER BY.
@@ -1247,14 +1241,6 @@ func (r *OrderItemRepository) baseQuery(f ItemFilter) *gorm.DB {
 	// by default. IncludeCancelled is the caller saying "I am looking for history,
 	// not work": without it, asking the order list for cancelled orders returns
 	// nothing at all, since cancelling an order cancels every line in it.
-	switch f.Overdue {
-	case OverdueOnly:
-		c, a := OrderOverdueSQL("orders", f.Deadlines, f.Now)
-		q = q.Where(c, a...)
-	case DueSoonOnly:
-		c, a := OrderDueSoonSQL("orders", f.Deadlines, f.Now)
-		q = q.Where(c, a...)
-	}
 	if !f.IncludeCancelled {
 		q = q.Where("order_items.cancellation_status NOT IN ?",
 			[]models.CancellationStatus{models.CancellationSeller, models.CancellationApproved})

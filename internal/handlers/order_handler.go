@@ -289,8 +289,6 @@ func itemFilterFrom(c *gin.Context) repositories.ItemFilter {
 		// handed_over / packed / files bên dưới là tham số kiểu cũ, AND với ?status=.
 		InternalStatuses: stringListQuery(c, "status"),
 		Warranty:         warrantyFilter(c.Query("warranty")),
-		// ?overdue=1|overdue|due_soon — đơn quá hạn / sắp quá hạn (deadline_repo.go).
-		Overdue:          overdueFilter(c.Query("overdue")),
 		WarrantyEligible: services.WarrantyPolicy.PressableScope(actor(c).Role),
 		HandedOver:       c.Query("handed_over") == "1" || c.Query("handed_over") == "true",
 		Packed:           c.Query("packed") == "1" || c.Query("packed") == "true",
@@ -723,50 +721,4 @@ func itemFilesFilter(v string) string {
 		return v
 	}
 	return ""
-}
-
-// overdueFilter: ?overdue= của danh sách sản phẩm. Giá trị lạ = không lọc.
-func overdueFilter(v string) string {
-	switch v {
-	case "1", "true", repositories.OverdueOnly:
-		return repositories.OverdueOnly
-	case repositories.DueSoonOnly:
-		return repositories.DueSoonOnly
-	}
-	return ""
-}
-
-// ProductionDeadlines: thời gian SX theo nơi. GET /api/production-deadlines
-func (h *Handlers) ProductionDeadlines(c *gin.Context) {
-	rows, err := h.svc.Order.ProductionDeadlines()
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.OK(c, rows)
-}
-
-// SetProductionDeadline: PUT /api/production-deadlines {site, days}
-func (h *Handlers) SetProductionDeadline(c *gin.Context) {
-	var in services.ProductionDeadlineInput
-	if !bindJSON(c, &in) {
-		return
-	}
-	rows, err := h.svc.Order.SetProductionDeadline(actor(c), in)
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.OK(c, rows)
-}
-
-// OverdueSummary: số đơn / batch quá hạn cho banner + Tổng quan, đếm toàn bộ
-// theo nơi của tài khoản. GET /api/overdue-summary
-func (h *Handlers) OverdueSummary(c *gin.Context) {
-	out, err := h.svc.Order.OverdueSummary(siteOf(c))
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.OK(c, out)
 }

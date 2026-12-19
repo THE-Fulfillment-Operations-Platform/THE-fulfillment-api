@@ -90,11 +90,6 @@ type BatchFilter struct {
 	// không lấy từ URL. Đặt cùng ProductionSite thì cả hai cùng áp (AND), nên tài
 	// khoản HN gõ ?production_site=BG chỉ ra rỗng.
 	Site string
-	// Overdue: chỉ batch trễ (giữ phần của đơn quá hạn, BatchOverdueSQL) theo
-	// Deadlines tại thời điểm Now.
-	Overdue   bool
-	Deadlines models.DeadlineDays
-	Now       time.Time
 }
 
 // BatchSortOldest: ?sort=oldest.
@@ -349,10 +344,6 @@ func (r *BatchRepository) baseQuery(f BatchFilter) *gorm.DB {
 	}
 	if f.ProductionSite != "" {
 		q = q.Where("batches.production_site = ?", f.ProductionSite)
-	}
-	if f.Overdue {
-		c, a := BatchOverdueSQL(f.Deadlines, f.Now)
-		q = q.Where(c, a...)
 	}
 	if f.MaterialID != nil {
 		q = q.Where("material_id = ?", *f.MaterialID)

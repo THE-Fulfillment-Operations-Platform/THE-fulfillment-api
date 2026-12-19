@@ -54,13 +54,6 @@ func (s *OrderService) ListOrders(f repositories.OrderFilter) ([]models.Order, i
 			return rows, total, err
 		}
 	}
-	days, now, err := prepareDeadline(s.repo)
-	if err != nil {
-		return rows, total, err
-	}
-	if err := annotateOrderDeadlines(s.repo, ptrs, days, now); err != nil {
-		return rows, total, err
-	}
 	return rows, total, nil
 }
 
@@ -138,13 +131,6 @@ func (s *OrderService) GetOperationalOrder(id uint) (*models.Order, error) {
 	if err := annotateOrderSites(s.repo, []*models.Order{o}); err != nil {
 		return nil, err
 	}
-	days, now, err := prepareDeadline(s.repo)
-	if err != nil {
-		return nil, err
-	}
-	if err := annotateOrderDeadlines(s.repo, []*models.Order{o}, days, now); err != nil {
-		return nil, err
-	}
 	return o, nil
 }
 
@@ -162,11 +148,6 @@ func activeOrderItems(items []models.OrderItem) []models.OrderItem {
 
 func (s *OrderService) ListItems(f repositories.ItemFilter) ([]models.OrderItem, int64, error) {
 	f.Page = f.Page.Normalize()
-	days, now, err := prepareDeadline(s.repo)
-	if err != nil {
-		return nil, 0, err
-	}
-	f.Deadlines, f.Now = days, now
 	rows, total, err := s.repo.OrderItem.List(f)
 	if err != nil {
 		return rows, total, err
@@ -192,9 +173,6 @@ func (s *OrderService) ListItems(f repositories.ItemFilter) ([]models.OrderItem,
 		if err := annotateProductionFilesReady(s.repo, rows); err != nil {
 			return rows, total, err
 		}
-	}
-	if err := annotateOrderDeadlines(s.repo, orders, days, now); err != nil {
-		return rows, total, err
 	}
 	return rows, total, nil
 }
