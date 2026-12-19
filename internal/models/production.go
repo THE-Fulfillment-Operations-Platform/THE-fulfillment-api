@@ -50,6 +50,9 @@ type Batch struct {
 	// FILES_READY, PRINTED, CUT, QC_PASSED, PACKED, HANDED_OFF, SHIPPED, DELIVERED,
 	// CLOSED, NO_ITEMS. Không lưu; danh sách điền bằng một câu SELECT cho cả trang.
 	Stage string `json:"stage,omitempty" gorm:"-"`
+	// Deadline: batch trễ vì giữ phần của đơn quá hạn (deadline.go). Không lưu;
+	// danh sách điền, nil = không trễ.
+	Deadline *DeadlineInfo `json:"deadline,omitempty" gorm:"-"`
 	// MaterialUnits is how many sheets of the material this batch needs:
 	// ⌈Σ quantity / quota⌉ over its live parts, quota per product from the
 	// (SKU, material) pair — declared, else estimated from the sizes. nil when

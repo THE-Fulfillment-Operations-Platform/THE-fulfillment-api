@@ -401,7 +401,16 @@ func (s *BatchService) Get(id uint) (*models.Batch, error) {
 
 func (s *BatchService) List(f repositories.BatchFilter) ([]models.Batch, int64, error) {
 	f.Page = f.Page.Normalize()
-	return s.repo.Batch.List(f)
+	days, now, err := prepareDeadline(s.repo)
+	if err != nil {
+		return nil, 0, err
+	}
+	f.Deadlines, f.Now = days, now
+	rows, total, err := s.repo.Batch.List(f)
+	if err != nil {
+		return rows, total, err
+	}
+	return rows, total, annotateBatchDeadlines(s.repo, rows, days, now)
 }
 
 // StageCountsResult: số batch mỗi chặng dưới bộ lọc hiện tại. Stages có ĐỦ mọi
