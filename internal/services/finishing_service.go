@@ -256,7 +256,7 @@ func (s *FinishingService) Board(actor Actor, site string) (*FinishingBoard, err
 
 	now := time.Now().In(AppLocation())
 	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, AppLocation())
-	done, err := s.repo.Finishing.TransferredSince(midnight, site, finishingListLimit)
+	done, err := s.repo.Finishing.TransferredSince(midnight.UTC(), site, finishingListLimit)
 	if err != nil {
 		return nil, apperr.Internal("Không tải được danh sách đã chuyển").Wrap(err)
 	}
