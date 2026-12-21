@@ -137,3 +137,106 @@ func (r *FinishingRepository) OfItems(itemIDs []uint) ([]models.FinishingTransfe
 	err := r.db.Where("order_item_id IN ?", itemIDs).Order("transferred_at asc").Find(&rows).Error
 	return rows, err
 }
+
+// ---------- Lọc theo trạng thái hoàn thiện (anh Kiên 22/12/2026) ----------
+
+// Giá trị ?finishing= của danh sách Đơn hàng / Batch sản xuất.
+const (
+	// FinishingAtCut: đã cắt xong, chưa quét chuyển ở lần sản xuất hiện tại
+	// (đúng định nghĩa danh sách "Còn ở khu cắt" của trạm /finishing).
+	FinishingAtCut = "at_cut"
+	// FinishingTransferred: đã quét chuyển sang hoàn thiện ở lần sản xuất hiện tại.
+	FinishingTransferred = "transferred"
+)
+
+// NormalizeFinishingFilter: giá trị lạ = không lọc.
+func NormalizeFinishingFilter(v string) string {
+	switch v {
+	case FinishingAtCut, FinishingTransferred:
+		return v
+	}
+	return ""
+}
+
+// finishingTransferredSQL: EXISTS — dòng đơn itemIDExpr đã được chuyển ở lần sản
+// xuất hiện tại. Đi qua unique index (order_item_id, attempt) của finishing_transfers.
+func finishingTransferredSQL(itemIDExpr string) string {
+	return `EXISTS (SELECT 1 FROM finishing_transfers ft_f WHERE ft_f.order_item_id = ` + itemIDExpr + `
+		AND ft_f.attempt >= ` + liveAttemptSQL(itemIDExpr) + `)`
+}
+
+// FinishingItemSQL: điều kiện SQL cho một dòng đơn (cột itemIDExpr, cột trạng thái
+// statusExpr) theo mode. Chỉ dòng có phần sống trong batch mới tính (attempt > 0).
+// Không có tham số bind. ok = false khi mode rỗng.
+func FinishingItemSQL(itemIDExpr, statusExpr, mode string) (string, bool) {
+	live := liveAttemptSQL(itemIDExpr) + ` > 0`
+	switch mode {
+	case FinishingAtCut:
+		return `(` + statusExpr + ` = '` + string(models.StatusCut) + `' AND ` + live +
+			` AND NOT ` + finishingTransferredSQL(itemIDExpr) + `)`, true
+	case FinishingTransferred:
+		// IN (bảng chuyển, nhỏ) đứng trước để Postgres đi từ finishing_transfers
+		// (semi-join) thay vì soi từng dòng đơn của danh sách lớn.
+		return `(` + itemIDExpr + ` IN (SELECT ft_in.order_item_id FROM finishing_transfers ft_in) AND ` +
+			live + ` AND ` + finishingTransferredSQL(itemIDExpr) + `)`, true
+	}
+	return "", false
+}
+
+// FinishingBatchSQL: batch (bảng batches) có ít nhất một phần sống mà sản phẩm của
+// nó khớp mode (dòng đơn chưa huỷ). ok = false khi mode rỗng.
+func FinishingBatchSQL(mode string) (string, bool) {
+	cond, ok := FinishingItemSQL("fb_oi.id", "fb_oi.internal_status", mode)
+	if !ok {
+		return "", false
+	}
+	return `EXISTS (SELECT 1 FROM batch_items fb_bi
+		JOIN order_items fb_oi ON fb_oi.id = fb_bi.order_item_id AND fb_oi.deleted_at IS NULL
+		WHERE fb_bi.batch_id = batches.id AND fb_bi.deleted_at IS NULL AND fb_bi.scrapped_at IS NULL
+		AND fb_oi.cancellation_status NOT IN ('` + string(models.CancellationSeller) + `', '` + string(models.CancellationApproved) + `')
+		AND ` + cond + `)`, true
+}
+
+// FinishingCounts: số cho khối "Chuyển hoàn thiện" ở Tổng quan.
+type FinishingCounts struct {
+	// AtCut: số sản phẩm (dòng đơn) còn ở khu cắt — cùng điều kiện WaitingAtCut.
+	AtCut int64 `json:"at_cut"`
+	// AtCutStale: trong đó, số món đã cắt xong trước staleBefore (quá 4 tiếng).
+	AtCutStale int64 `json:"at_cut_stale"`
+	// TransferredToday: số lần chuyển từ 0 giờ hôm nay.
+	TransferredToday int64 `json:"transferred_today"`
+}
+
+// Counts đếm toàn bộ (không giới hạn 500 như danh sách). site rỗng = mọi xưởng.
+func (r *FinishingRepository) Counts(site string, staleBefore, since time.Time) (*FinishingCounts, error) {
+	q := r.db.Table("order_items oi").
+		Joins("JOIN orders o ON o.id = oi.order_id AND o.deleted_at IS NULL").
+		Where("oi.deleted_at IS NULL AND oi.internal_status = ?", models.StatusCut).
+		Where("oi.cancellation_status NOT IN ?", liveCancelled).
+		Where("o.review_status <> ?", models.ReviewCancelled).
+		Where(liveAttemptSQL("oi.id") + " > 0").
+		Where(`NOT ` + finishingTransferredSQL("oi.id"))
+	if site != "" {
+		q = q.Where(itemOnSiteSQL("oi.id"), site)
+	}
+	// Giờ cắt = lần gần nhất sản phẩm tới CUT (như Board); không rõ giờ cắt thì không tính trễ.
+	var row struct {
+		AtCut      int64
+		AtCutStale int64
+	}
+	err := q.Select(`COUNT(*) AS at_cut, COALESCE(SUM(CASE WHEN (SELECT MAX(sh.created_at) FROM status_histories sh
+		WHERE sh.entity_type = ? AND sh.entity_id = oi.id AND sh.to_status = ?) < ? THEN 1 ELSE 0 END), 0) AS at_cut_stale`,
+		models.EntityOrderItem, string(models.StatusCut), staleBefore).Scan(&row).Error
+	if err != nil {
+		return nil, err
+	}
+	out := &FinishingCounts{AtCut: row.AtCut, AtCutStale: row.AtCutStale}
+	tq := r.db.Table("finishing_transfers ft").Where("ft.transferred_at >= ?", since)
+	if site != "" {
+		tq = tq.Where("ft.production_site = ?", site)
+	}
+	if err := tq.Count(&out.TransferredToday).Error; err != nil {
+		return nil, err
+	}
+	return out, nil
+}

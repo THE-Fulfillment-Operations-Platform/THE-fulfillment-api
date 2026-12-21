@@ -304,3 +304,24 @@ func sortRows(rows []FinishingRowOut) {
 		return a.CutAt.Before(*b.CutAt)
 	})
 }
+
+// FinishingStaleAfter: món nằm ở khu cắt lâu hơn mức này thì tô đỏ (trang /finishing
+// và khối ở Tổng quan dùng cùng mốc).
+const FinishingStaleAfter = 4 * time.Hour
+
+// Summary: số cho khối "Chuyển hoàn thiện" ở Tổng quan (anh Kiên 22/12). Cùng phạm
+// vi xưởng như Board: tài khoản bị giới hạn nơi chỉ thấy xưởng mình.
+func (s *FinishingService) Summary(actor Actor, site string) (*repositories.FinishingCounts, error) {
+	if actor.Site != "" {
+		site = actor.Site
+	}
+	site = strings.ToUpper(strings.TrimSpace(site))
+	now := time.Now()
+	local := now.In(AppLocation())
+	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, AppLocation())
+	c, err := s.repo.Finishing.Counts(site, now.Add(-FinishingStaleAfter).UTC(), midnight.UTC())
+	if err != nil {
+		return nil, apperr.Internal("Không đếm được hàng chờ chuyển hoàn thiện").Wrap(err)
+	}
+	return c, nil
+}

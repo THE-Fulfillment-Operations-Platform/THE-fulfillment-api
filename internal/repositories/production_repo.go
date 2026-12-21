@@ -95,6 +95,8 @@ type BatchFilter struct {
 	Overdue   bool
 	Deadlines models.DeadlineDays
 	Now       time.Time
+	// Finishing: FinishingAtCut | FinishingTransferred (finishing_repo.go), rỗng = không lọc.
+	Finishing string
 }
 
 // BatchSortOldest: ?sort=oldest.
@@ -353,6 +355,9 @@ func (r *BatchRepository) baseQuery(f BatchFilter) *gorm.DB {
 	if f.Overdue {
 		c, a := BatchOverdueSQL(f.Deadlines, f.Now)
 		q = q.Where(c, a...)
+	}
+	if cond, ok := FinishingBatchSQL(f.Finishing); ok {
+		q = q.Where(cond)
 	}
 	if f.MaterialID != nil {
 		q = q.Where("material_id = ?", *f.MaterialID)

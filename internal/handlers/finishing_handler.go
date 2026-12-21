@@ -32,3 +32,13 @@ func (h *Handlers) FinishingScan(c *gin.Context) {
 	}
 	response.OK(c, res)
 }
+
+// FinishingSummary: số cho khối "Chuyển hoàn thiện" ở Tổng quan. GET /api/finishing/summary
+func (h *Handlers) FinishingSummary(c *gin.Context) {
+	res, err := h.svc.Finishing.Summary(actor(c), c.Query("site"))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}

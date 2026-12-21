@@ -290,7 +290,9 @@ func itemFilterFrom(c *gin.Context) repositories.ItemFilter {
 		InternalStatuses: stringListQuery(c, "status"),
 		Warranty:         warrantyFilter(c.Query("warranty")),
 		// ?overdue=1|overdue|due_soon — đơn quá hạn / sắp quá hạn (deadline_repo.go).
-		Overdue:          overdueFilter(c.Query("overdue")),
+		Overdue: overdueFilter(c.Query("overdue")),
+		// ?finishing=at_cut|transferred — còn ở khu cắt / đã sang hoàn thiện (anh Kiên 22/12).
+		Finishing:        repositories.NormalizeFinishingFilter(c.Query("finishing")),
 		WarrantyEligible: services.WarrantyPolicy.PressableScope(actor(c).Role),
 		HandedOver:       c.Query("handed_over") == "1" || c.Query("handed_over") == "true",
 		Packed:           c.Query("packed") == "1" || c.Query("packed") == "true",

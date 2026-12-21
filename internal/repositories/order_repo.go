@@ -899,6 +899,8 @@ type ItemFilter struct {
 	Overdue   string
 	Deadlines models.DeadlineDays
 	Now       time.Time
+	// Finishing: FinishingAtCut | FinishingTransferred (finishing_repo.go), rỗng = không lọc.
+	Finishing string
 }
 
 // itemOrderClause maps a whitelisted sort key + direction to a safe SQL ORDER BY.
@@ -1247,6 +1249,9 @@ func (r *OrderItemRepository) baseQuery(f ItemFilter) *gorm.DB {
 	// by default. IncludeCancelled is the caller saying "I am looking for history,
 	// not work": without it, asking the order list for cancelled orders returns
 	// nothing at all, since cancelling an order cancels every line in it.
+	if cond, ok := FinishingItemSQL("order_items.id", "order_items.internal_status", f.Finishing); ok {
+		q = q.Where(cond)
+	}
 	switch f.Overdue {
 	case OverdueOnly:
 		c, a := OrderOverdueSQL("orders", f.Deadlines, f.Now)

@@ -140,6 +140,9 @@ func batchFilterFrom(c *gin.Context) repositories.BatchFilter {
 		Sort: strings.TrimSpace(c.Query("sort")),
 		// ?overdue=1 — chỉ batch trễ (giữ phần của đơn quá hạn chưa xuất kho).
 		Overdue: c.Query("overdue") == "1" || c.Query("overdue") == "true",
+		// ?finishing=at_cut|transferred — batch có sản phẩm còn ở khu cắt / đã sang
+		// hoàn thiện (anh Kiên 22/12).
+		Finishing: repositories.NormalizeFinishingFilter(c.Query("finishing")),
 		// ?production_site=BG|HN — ô lọc "Nơi SX".
 		ProductionSite: models.NormalizeSite(c.Query("production_site")),
 		// Tài khoản bị giới hạn nơi sản xuất: ép, không lấy từ URL.
@@ -463,6 +466,17 @@ func (h *Handlers) ExportBatchesDetailXLSX(c *gin.Context) {
 	ids, ok := parseIDList(c.Query("ids"))
 	if !ok {
 		response.Fail(c, badRequest("Danh sách batch không hợp lệ"))
+		return
+	}
+	// ?split=1 — mỗi batch một file "batch-<mã>.xlsx", gói zip (anh Kiên 22/12).
+	if c.Query("split") == "1" && len(ids) > 1 {
+		data, filename, err := h.svc.Batch.BatchesDetailZip(actor(c), ids)
+		if err != nil {
+			response.Fail(c, err)
+			return
+		}
+		c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+		c.Data(http.StatusOK, "application/zip", data)
 		return
 	}
 	data, filename, err := h.svc.Batch.BatchesDetailXLSX(actor(c), ids)
