@@ -25,13 +25,15 @@ import (
 // account whose permissions were never customised must reach exactly what it
 // reached then — this test pins that, route by route, role by role.
 var (
-	oAdminOwner  = []models.Role{models.RoleOwner, models.RoleAdmin}
-	oOpsAdmin    = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps}
-	oDesignOps   = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps, models.RoleDesigner}
-	oProdOps     = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps, models.RoleProduction, models.RoleDesigner}
-	oQCOps       = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps, models.RoleQC}
-	oQCShip      = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps, models.RoleQC, models.RolePacking, models.RoleShipping}
-	oPackOps     = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps, models.RolePacking}
+	oAdminOwner = []models.Role{models.RoleOwner, models.RoleAdmin}
+	oOpsAdmin   = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps}
+	oDesignOps  = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps, models.RoleDesigner}
+	oProdOps    = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps, models.RoleProduction, models.RoleDesigner}
+	oQCOps      = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps, models.RoleQC}
+	oQCShip     = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps, models.RoleQC, models.RolePacking, models.RoleShipping}
+	oPackOps    = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps, models.RolePacking}
+	// Chuyển sang hoàn thiện: tổ sản xuất (Bảng sản xuất) + tổ QC.
+	oFinishing   = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps, models.RoleProduction, models.RoleDesigner, models.RoleQC}
 	oScrap       = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps, models.RoleProduction, models.RoleQC}
 	oShipCarrier = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps, models.RolePacking, models.RoleShipping}
 	oShipOps     = []models.Role{models.RoleOwner, models.RoleAdmin, models.RoleOps, models.RolePacking, models.RoleShipping, models.RoleCS}
@@ -159,6 +161,8 @@ var routeCases = []routeCase{
 	// Nơi sản xuất (anh Kiên 08/12): chỉ admin chuyển batch sang xưởng khác.
 	{"PATCH", "/api/batches/production-site", oAdminOwner, nil},
 
+	{"GET", "/api/finishing", oFinishing, nil},
+	{"POST", "/api/finishing/scan", oFinishing, nil},
 	{"POST", "/api/qc/scan", oQCOps, nil},
 	{"POST", "/api/qc/scan-order", oQCOps, nil},
 	{"GET", "/api/baskets", oQCShip, nil},

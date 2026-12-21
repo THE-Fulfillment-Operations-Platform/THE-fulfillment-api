@@ -54,6 +54,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&models.AuditLog{},
 		// waiting baskets (giỏ chờ) for multi-product orders
 		&models.Basket{},
+		&models.FinishingTransfer{},
 		// carrier integration (THE)
 		&models.CarrierConfig{},
 		&models.CarrierShipment{},

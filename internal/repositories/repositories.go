@@ -72,6 +72,7 @@ type Repositories struct {
 	Carrier      *CarrierRepository
 	Role         *RoleRepository
 	Basket       *BasketRepository
+	Finishing    *FinishingRepository // trạm chuyển sang hoàn thiện
 	Warranty     *WarrantyRepository
 	// Chat là chat nội bộ (bảng chat_*).
 	Chat *ChatRepository
@@ -110,6 +111,7 @@ func New(db *gorm.DB) *Repositories {
 		Carrier:      &CarrierRepository{db: db},
 		Role:         &RoleRepository{db: db},
 		Basket:       &BasketRepository{db: db},
+		Finishing:    &FinishingRepository{db: db},
 		Warranty:     &WarrantyRepository{db: db},
 		Chat:         &ChatRepository{db: db},
 

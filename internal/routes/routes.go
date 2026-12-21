@@ -524,6 +524,16 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 		qc.GET("/results", perm(view(models.FeatQCResults), view(models.FeatShipQueue)), h.QCResults)
 	}
 
+	// Chuyển sang hoàn thiện (anh Kiên 21/12/2026): người bê hàng từ khu cắt sang khu
+	// hoàn thiện quét tem sản phẩm. Tổ sản xuất (khu cắt) và tổ QC (khu hoàn thiện)
+	// đều dùng: xem bằng "Xem" của Bảng sản xuất hoặc Quét QC, quét bằng "Thao tác"
+	// của một trong hai — không thêm tick mới nên không ai phải cấp lại quyền.
+	finishing := authd.Group("/finishing")
+	{
+		finishing.GET("", perm(view(models.FeatProduction), view(models.FeatQC)), h.FinishingBoard)
+		finishing.POST("/scan", perm(manage(models.FeatProduction), manage(models.FeatQC)), h.FinishingScan)
+	}
+
 	// Giỏ chờ: đơn nhiều sản phẩm gom ở giỏ tới khi đủ. Người QC tạo giỏ ở trạm QC,
 	// người nhặt hàng (tổ gửi hàng) bó đủ rồi quét xác nhận xoá giỏ — nên cả hai
 	// màn Quét QC và Chờ gửi hàng đều dùng được.

@@ -18,9 +18,11 @@ const (
 	StepBatched  = "batched"
 	StepPrinted  = "printed"
 	StepCut      = "cut"
-	StepQCPassed = "qc_passed"
-	StepHandoff  = "handed_off"
-	StepCreated  = "created" // batch only
+	// StepToFinishing: chuyển từ khu cắt sang khu hoàn thiện (trạm quét, 21/12/2026).
+	StepToFinishing = "to_finishing"
+	StepQCPassed    = "qc_passed"
+	StepHandoff     = "handed_off"
+	StepCreated     = "created" // batch only
 )
 
 // TimelineStep is when one stage finished and who did it. At is nil while the
@@ -198,6 +200,9 @@ func (s *OrderService) OrderTimeline(id uint) (*Timeline, error) {
 			}
 		}
 		steps = append(steps, acc.step(st.key))
+		if st.key == StepCut {
+			steps = append(steps, s.finishingStep(itemIDs))
+		}
 	}
 
 	switch {
@@ -236,6 +241,32 @@ func (s *BatchService) BatchTimeline(id uint) (*Timeline, error) {
 	}
 	nameTimelineActors(s.repo, steps)
 	return &Timeline{EntityID: id, Steps: steps}, nil
+}
+
+// finishingStep: lần ĐẦU mỗi sản phẩm được quét "chuyển sang hoàn thiện", rồi lấy
+// muộn nhất giữa các sản phẩm (đơn qua khâu khi sản phẩm cuối qua). Lỗi đọc bảng
+// thì để trống bước này — các mốc khác vẫn đúng.
+func (s *OrderService) finishingStep(itemIDs []uint) TimelineStep {
+	rows, err := s.repo.Finishing.OfItems(itemIDs)
+	if err != nil {
+		return TimelineStep{Key: StepToFinishing}
+	}
+	first := map[uint]*models.FinishingTransfer{}
+	for i := range rows {
+		if _, ok := first[rows[i].OrderItemID]; !ok {
+			first[rows[i].OrderItemID] = &rows[i]
+		}
+	}
+	var acc stepAcc
+	for _, id := range itemIDs {
+		if f := first[id]; f != nil {
+			at := f.TransferredAt
+			acc.add(&at, f.TransferredByID)
+		} else {
+			acc.add(nil, nil)
+		}
+	}
+	return acc.step(StepToFinishing)
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }

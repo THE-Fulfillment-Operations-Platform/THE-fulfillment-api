@@ -70,7 +70,8 @@ type Services struct {
 	Review       *ReviewService
 	Batch        *BatchService
 	QC           *QCService
-	Basket       *BasketService // giỏ chờ cho đơn nhiều sản phẩm
+	Basket       *BasketService    // giỏ chờ cho đơn nhiều sản phẩm
+	Finishing    *FinishingService // trạm chuyển sang hoàn thiện
 	Packing      *PackingService
 	Note         *NoteService
 	Audit        *AuditService
@@ -134,6 +135,7 @@ func New(repo *repositories.Repositories, jwt *auth.Manager, carrier shipping.Ca
 		Batch:        &BatchService{repo: repo, audit: audit, appBaseURL: appBaseURL},
 		QC:           qc,
 		Basket:       basket,
+		Finishing:    &FinishingService{repo: repo, audit: audit},
 		Packing:      &PackingService{repo: repo, audit: audit, carrier: carrier, tracking: trackingSync, the: theSvc},
 		Note:         &NoteService{repo: repo, audit: audit},
 		Audit:        audit,
