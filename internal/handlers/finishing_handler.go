@@ -42,3 +42,20 @@ func (h *Handlers) FinishingSummary(c *gin.Context) {
 	}
 	response.OK(c, res)
 }
+
+// FinishingBulk: chuyển hàng loạt các tem đã tick trên danh sách "Còn ở khu cắt".
+// POST /api/finishing/bulk {"item_ids": [1,2,3]}
+func (h *Handlers) FinishingBulk(c *gin.Context) {
+	var in struct {
+		ItemIDs []uint `json:"item_ids"`
+	}
+	if !bindJSON(c, &in) {
+		return
+	}
+	res, err := h.svc.Finishing.BulkTransfer(actor(c), in.ItemIDs)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}

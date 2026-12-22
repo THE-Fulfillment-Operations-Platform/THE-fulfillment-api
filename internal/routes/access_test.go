@@ -164,6 +164,7 @@ var routeCases = []routeCase{
 	{"GET", "/api/finishing", oFinishing, nil},
 	{"GET", "/api/finishing/summary", oFinishing, nil},
 	{"POST", "/api/finishing/scan", oFinishing, nil},
+	{"POST", "/api/finishing/bulk", oFinishing, nil},
 	{"POST", "/api/qc/scan", oQCOps, nil},
 	{"POST", "/api/qc/scan-order", oQCOps, nil},
 	{"GET", "/api/baskets", oQCShip, nil},

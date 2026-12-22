@@ -533,6 +533,7 @@ func New(cfg *config.Config, h *handlers.Handlers, jwt *auth.Manager) *gin.Engin
 		finishing.GET("", perm(view(models.FeatProduction), view(models.FeatQC)), h.FinishingBoard)
 		finishing.GET("/summary", perm(view(models.FeatProduction), view(models.FeatQC)), h.FinishingSummary)
 		finishing.POST("/scan", perm(manage(models.FeatProduction), manage(models.FeatQC)), h.FinishingScan)
+		finishing.POST("/bulk", perm(manage(models.FeatProduction), manage(models.FeatQC)), h.FinishingBulk)
 	}
 
 	// Giỏ chờ: đơn nhiều sản phẩm gom ở giỏ tới khi đủ. Người QC tạo giỏ ở trạm QC,
